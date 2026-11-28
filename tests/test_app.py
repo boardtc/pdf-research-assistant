@@ -5375,7 +5375,7 @@ def test_confirming_the_delete_deletes_the_answer_and_searches_again(pdf_researc
     after = {"text": "sky", "answers": [], "searched": 1}
 
     with mock.patch.object(module.saved_answers, "count_sharing", return_value=0), mock.patch.object(
-        module.saved_answers, "delete_answer", return_value=None
+        module.saved_answers, "delete_answer", return_value=(None, None)
     ) as delete, mock.patch.object(module.saved_answers, "search", return_value=after) as search:
         module.render_found_answer(FOUND_ANSWER, {}, "sky")
 
@@ -5395,7 +5395,7 @@ def test_a_delete_that_fails_says_why_and_shows_the_answers_as_they_are(pdf_rese
     still = {"text": "sky", "answers": [FOUND_ANSWER], "searched": 1}
 
     with mock.patch.object(module.saved_answers, "count_sharing", return_value=0), mock.patch.object(
-        module.saved_answers, "delete_answer", return_value="ValueError: Access is denied. (os error 5)"
+        module.saved_answers, "delete_answer", return_value=("ValueError: Access is denied. (os error 5)", None)
     ), mock.patch.object(module.saved_answers, "search", return_value=still):
         module.render_found_answer(FOUND_ANSWER, {}, "sky")
 
@@ -5405,6 +5405,26 @@ def test_a_delete_that_fails_says_why_and_shows_the_answers_as_they_are(pdf_rese
     assert state.answer_search_notice == (
         "error",
         f"{module.ANSWER_DELETE_FAILED_NOTE} {module.escape_markdown('ValueError: Access is denied. (os error 5)')}",
+    )
+    module.st.rerun.assert_called_once_with()
+
+
+def test_a_deleted_answer_whose_files_were_left_says_it_is_deleted_and_which_were_left(pdf_research_assistant_module):
+    # Found in the app: a stored file held open by another program was reported as the answer still kept.
+    module = pdf_research_assistant_module
+    _click(module, "answer_search_delete_confirm_a1")
+    module.st.session_state.answer_search_to_delete = "a1"
+    after = {"text": "sky", "answers": [], "searched": 0}
+
+    with mock.patch.object(module.saved_answers, "count_sharing", return_value=0), mock.patch.object(
+        module.saved_answers, "delete_answer", return_value=(None, "PermissionError: [WinError 32] in use")
+    ), mock.patch.object(module.saved_answers, "search", return_value=after):
+        module.render_found_answer(FOUND_ANSWER, {}, "sky")
+
+    assert module.st.session_state.answer_search_notice == (
+        "warning",
+        f"Deleted the answer to “Why is the sky blue?”. {module.ANSWER_DELETE_LEFT_NOTE} "
+        f"{module.escape_markdown('PermissionError: [WinError 32] in use')}",
     )
     module.st.rerun.assert_called_once_with()
 
@@ -5476,11 +5496,12 @@ def test_answer_sharing_gives_none_when_the_index_cannot_be_read(pdf_research_as
         assert module.answer_sharing("a1") is None
 
 
-@pytest.mark.parametrize("kind", ["success", "error"])
+@pytest.mark.parametrize("kind", ["success", "error", "warning"])
 def test_render_search_results_shows_what_the_last_delete_did_once(pdf_research_assistant_module, kind):
     module = pdf_research_assistant_module
     module.st.success.reset_mock()
     module.st.error.reset_mock()
+    module.st.warning.reset_mock()
     module.st.session_state.answer_search_notice = (kind, "Done.")
 
     module.render_search_results({"note": "x"})

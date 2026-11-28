@@ -317,6 +317,25 @@ def describe_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+async def save_list(index, remaining: list[str]) -> str | None:
+    """Save PaperQA's list of kept files after a delete; return None, or why it could not be saved.
+
+    A failed save is tried again, as saving an answer is, since Windows now and then fails one for a moment.
+    """
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        try:
+            if remaining:
+                await index.save_index()
+            else:
+                await save_empty_list(index)
+            return None
+        except Exception as exc:
+            release_writer(index)
+            if attempt == SAVE_ATTEMPTS:
+                return describe_error(exc)
+        await asyncio.sleep(RETRY_PAUSE_SECONDS * 2 ** (attempt - 1))
+
+
 async def tidy_up(index_directory, index, locations: list[str], remaining: list[str], pictures: set[str]) -> list[str]:
     """Remove the files of answers already out of the search; return what could not be removed, and why.
 
@@ -326,21 +345,20 @@ async def tidy_up(index_directory, index, locations: list[str], remaining: list[
     """
     index_files = await index.index_files
     problems = []
+
+    async def already_out_of_search(_file_location: str) -> None:
+        """`remove_from_index` deletes from the search again first; another commit is one more chance to fail."""
+
+    index.delete_document = already_out_of_search
     for location in locations:
         try:
             await index.remove_from_index(location)
         except Exception as exc:
-            release_writer(index)
             index_files.pop(location, None)
             problems.append(describe_error(exc))
-    try:
-        if remaining:
-            await index.save_index()
-        else:
-            await save_empty_list(index)
-    except Exception as exc:
-        release_writer(index)
-        problems.append(describe_error(exc))
+    problem = await save_list(index, remaining)
+    if problem:
+        problems.append(problem)
     in_use = await pictures_in_use(index, remaining)
     if in_use is None:
         return problems

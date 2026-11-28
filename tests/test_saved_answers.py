@@ -620,7 +620,10 @@ def test_an_answer_out_of_the_search_is_still_deleted_when_paperqa_cannot_finish
     assert len(_stored_files(tmp_path)) == 2
 
 
-def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_files_cannot_be_saved(tmp_path):
+def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_files_cannot_be_saved(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
     _save(tmp_path, response)
 
@@ -630,7 +633,59 @@ def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_file
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
-def test_every_leftover_is_reported(tmp_path):
+def test_saving_the_list_of_kept_files_after_a_delete_is_tried_again(tmp_path, failing_saves, monkeypatch):
+    # Windows now and then fails a save for a moment (#116); one such failure is not worth reporting.
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    gone = _response()
+    _save(tmp_path, gone)
+    _save(tmp_path, _response("Other?", "Another answer."))
+    real_delete = saved_answers.delete_from_search
+
+    async def delete_then_fail_next_save(index, file_location):
+        await real_delete(index, file_location)
+        failing_saves["left"] = 1
+
+    with mock.patch.object(saved_answers, "delete_from_search", delete_then_fail_next_save):
+        assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
+
+    assert failing_saves["left"] == 0
+    assert str(gone.session.id) not in asyncio.run(saved_answers.open_index(tmp_path).index_files)
+    assert saved_answers.search(tmp_path, "answer")["searched"] == 1
+
+
+def test_a_list_that_keeps_failing_to_save_is_tried_save_attempts_times(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    response = _response()
+    _save(tmp_path, response)
+
+    with mock.patch.object(saved_answers, "save_empty_list", side_effect=OSError("in use")) as save:
+        saved_answers.delete_answer(tmp_path, str(response.session.id))
+
+    assert save.call_count == saved_answers.SAVE_ATTEMPTS
+
+
+def test_tidying_up_does_not_delete_from_the_search_again(tmp_path):
+    # Each delete from the search commits the index, and each commit is one more chance for Windows to fail.
+    first = _response("First?", "I cannot answer.")
+    second = _response("Second?", "I cannot answer.")
+    for response in (first, second):
+        _save(tmp_path, response)
+    real_delete = saved_answers.delete_from_search
+    deleted = []
+
+    async def delete(index, file_location):
+        deleted.append(file_location)
+        await real_delete(index, file_location)
+
+    with mock.patch.object(saved_answers, "delete_from_search", delete):
+        assert saved_answers.delete_answer(tmp_path, str(first.session.id)) == (None, None)
+
+    assert sorted(deleted) == sorted([str(first.session.id), str(second.session.id)])
+    assert saved_answers.search(tmp_path, "cannot")["searched"] == 0
+
+
+def test_every_leftover_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
     _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
 

@@ -5,6 +5,7 @@ import json
 import shutil
 import pickle
 import sys
+import time
 import uuid
 import zlib
 from pathlib import Path
@@ -14,6 +15,10 @@ from unittest import mock
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# How long the tests that write a real index still wait between tries, so Windows can let go of a file it holds
+# for a moment after it is written (#170).
+TEST_WRITE_PAUSE_SECONDS = 0.2
+
 
 def _write_files_zip(index_dir: Path, payload: dict) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
@@ -726,16 +731,30 @@ class _FailingWriter:
 
 @pytest.fixture
 def no_write_pauses(monkeypatch):
-    """Count the pauses before each new try at a write, and skip them."""
+    """Count the pauses before each new try at a write, and cut them short.
+
+    Each still lasts a moment, because Windows may hold an index file that was just written, and the tests that
+    write a real index then fail every try at once (#170).
+    """
     real_sleep = asyncio.sleep
     pauses = []
 
     async def no_pause(seconds, *args, **kwargs):
         pauses.append(seconds)
-        await real_sleep(0)
+        await real_sleep(min(seconds, TEST_WRITE_PAUSE_SECONDS))
 
     monkeypatch.setattr(asyncio, "sleep", no_pause)
     return pauses
+
+
+def test_no_write_pauses_still_waits_a_moment_so_windows_can_let_go_of_a_file(no_write_pauses):
+    # A real index file that Windows holds for a moment after it is written must not fail every try at once (#170).
+    start = time.perf_counter()
+
+    asyncio.run(asyncio.sleep(30))
+
+    assert no_write_pauses == [30]
+    assert TEST_WRITE_PAUSE_SECONDS * 0.9 <= time.perf_counter() - start < 5
 
 
 def _doc(name, body=None):

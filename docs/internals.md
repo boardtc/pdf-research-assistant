@@ -110,6 +110,7 @@ These are created as you use the app. The ones in the project folder are ignored
 | `rebuild.log` | `INDEX_DIR` | Output of the last rebuild started from the app |
 | `rebuild.stop` | `INDEX_DIR` | Written by **Stop rebuild** to ask a running rebuild to stop |
 | `rebuild.cost.json` | `INDEX_DIR` | What the last rebuild started from the app really cost, by kind of call |
+| `page_counts.json` | `INDEX_DIR` | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
 | `answers/` | `INDEX_DIR` | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 
 ## Windows notes

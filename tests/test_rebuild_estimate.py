@@ -1,4 +1,6 @@
+import json
 import math
+import os
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -339,6 +341,550 @@ def test_read_sample_in_time_counts_tokens_with_the_tokenizer_given():
     assert readings[0].tokens == 3
 
 
+def test_read_sample_in_time_uses_the_kept_page_counts_given(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
+    counts.put(pdf, 7)
+
+    readings = rebuild_estimate.read_sample_in_time(
+        [pdf, pdf], seconds=0, counts=counts, open_pdf=lambda path: _Reader([_Page()])
+    )
+
+    # With no time to spare, one PDF is opened to read its text; the other keeps its count unopened.
+    assert sorted(reading.pages for reading in readings) == [1, 7]
+
+
+# Kept page counts
+
+
+def _pdf(folder: Path, name: str, content: bytes = b"%PDF-1.4 x") -> Path:
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def test_page_counts_keep_a_count_for_an_unchanged_pdf_across_estimates(tmp_path):
+    pdf = _pdf(tmp_path / "papers", "sub/a.pdf")
+    file = tmp_path / "index" / rebuild_estimate.PAGE_COUNTS_NAME
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path / "papers")
+    counts.put(pdf, 12)
+    counts.save()
+
+    assert rebuild_estimate.PageCounts.load(file, tmp_path / "papers").get(pdf) == 12
+    # Kept by the path under the PDF folder, with the PDF's size and modification time.
+    entry = json.loads(file.read_text(encoding="utf-8"))["sub/a.pdf"]
+    assert entry == {"pages": 12, "size": pdf.stat().st_size, "mtime_ns": pdf.stat().st_mtime_ns}
+
+
+def _next_estimate(counts):
+    """The same counts as the next estimate finds them, listing the folders afresh."""
+    return rebuild_estimate.PageCounts(None, counts.paper_dir, counts.entries)
+
+
+def test_page_counts_count_a_pdf_again_once_its_size_changes(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 12)
+    stat = pdf.stat()
+    pdf.write_bytes(b"%PDF-1.4 longer")
+    os.utime(pdf, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    assert _next_estimate(counts).get(pdf) is None
+
+
+def test_page_counts_count_a_pdf_again_once_it_is_modified(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 12)
+    stat = pdf.stat()
+    os.utime(pdf, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert _next_estimate(counts).get(pdf) is None
+
+
+def test_page_counts_have_no_count_for_a_pdf_never_counted(tmp_path):
+    assert rebuild_estimate.PageCounts(None, tmp_path).get(_pdf(tmp_path, "a.pdf")) is None
+
+
+def test_page_counts_have_no_count_for_a_missing_pdf(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 12)
+    pdf.unlink()
+
+    assert _next_estimate(counts).get(pdf) is None
+
+
+def test_page_counts_list_each_folder_once_rather_than_asking_pdf_by_pdf(monkeypatch, tmp_path):
+    paths = [_pdf(tmp_path / "a", "1.pdf"), _pdf(tmp_path / "a", "2.pdf"), _pdf(tmp_path / "b", "3.pdf")]
+    listed = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(rebuild_estimate.os, "scandir", lambda folder: listed.append(Path(folder).name) or real_scandir(folder))
+    monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("asked for one PDF"))
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+
+    for number, path in enumerate(paths):
+        counts.put(path, number)
+
+    assert [counts.get(path) for path in paths] == [0, 1, 2]
+    assert listed == ["a", "b"]
+
+
+def test_page_counts_ask_pdf_by_pdf_in_a_folder_that_cannot_be_listed(monkeypatch, tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+
+    def refuse(folder):
+        raise PermissionError("no listing")
+
+    monkeypatch.setattr(rebuild_estimate.os, "scandir", refuse)
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 3)
+
+    assert counts.entries["a.pdf"]["size"] == pdf.stat().st_size
+    assert counts.get(pdf) == 3
+
+
+def test_page_counts_ask_for_a_pdf_added_to_its_folder_after_it_was_listed(tmp_path):
+    first = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(first, 1)
+    later = _pdf(tmp_path, "b.pdf")
+
+    counts.put(later, 2)
+
+    assert counts.get(later) == 2
+
+
+def test_page_counts_keep_nothing_for_a_missing_pdf(tmp_path):
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+
+    counts.put(tmp_path / "missing.pdf", 12)
+
+    assert counts.entries == {}
+
+
+def test_page_counts_ignore_a_kept_entry_that_is_not_a_count(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    file = tmp_path / "counts.json"
+    file.write_text('{"a.pdf": {"pages": "many"}}', encoding="utf-8")
+
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) is None
+
+
+def test_page_counts_key_a_pdf_outside_the_pdf_folder_by_its_full_path(tmp_path):
+    pdf = _pdf(tmp_path / "elsewhere", "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path / "papers")
+
+    counts.put(pdf, 3)
+
+    assert list(counts.entries) == [pdf.as_posix()]
+    assert counts.get(pdf) == 3
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[1, 2]"])
+def test_a_missing_or_unreadable_file_of_page_counts_counts_as_empty(tmp_path, content):
+    file = tmp_path / "counts.json"
+    if content is not None:
+        file.write_text(content, encoding="utf-8")
+
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).entries == {}
+
+
+def test_a_file_of_page_counts_that_cannot_be_read_counts_as_empty(tmp_path):
+    # A folder where the file should be cannot be read as one.
+    (tmp_path / "counts.json").mkdir()
+
+    assert rebuild_estimate.PageCounts.load(tmp_path / "counts.json", tmp_path).entries == {}
+
+
+def test_saving_page_counts_keeps_the_counts_of_other_pdfs(tmp_path):
+    file = tmp_path / "counts.json"
+    first, second = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(first, 1)
+    counts.save()
+
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(second, 2)
+    counts.save()
+
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert (kept.get(first), kept.get(second)) == (1, 2)
+
+
+def test_saving_page_counts_keeps_those_another_estimate_saved_meanwhile(tmp_path):
+    file = tmp_path / "counts.json"
+    first, second = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
+    mine = rebuild_estimate.PageCounts.load(file, tmp_path)
+    other = rebuild_estimate.PageCounts.load(file, tmp_path)
+    other.put(second, 2)
+    other.save()
+
+    mine.put(first, 1)
+    mine.save()
+
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert (kept.get(first), kept.get(second)) == (1, 2)
+
+
+def test_saving_page_counts_writes_over_a_count_only_for_a_pdf_counted_again(tmp_path):
+    file = tmp_path / "counts.json"
+    pdf = _pdf(tmp_path, "a.pdf")
+    stale = rebuild_estimate.PageCounts.load(file, tmp_path)
+    stale.put(pdf, 1)
+    stale.save()
+    loaded = rebuild_estimate.PageCounts.load(file, tmp_path)
+    newer = rebuild_estimate.PageCounts.load(file, tmp_path)
+    newer.put(pdf, 5)
+    newer.save()
+
+    # Loaded before the newer count, but saving nothing new of its own.
+    loaded.put(_pdf(tmp_path, "b.pdf"), 2)
+    loaded.save()
+
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 5
+
+
+def test_saving_page_counts_waits_for_the_next_save_while_the_file_cannot_be_read(monkeypatch, tmp_path):
+    file = tmp_path / "counts.json"
+    first, second = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
+    other = rebuild_estimate.PageCounts.load(file, tmp_path)
+    other.put(first, 1)
+    other.save()
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(second, 2)
+    real_read = Path.read_text
+
+    def locked(path, *args, **kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    counts.save()
+    monkeypatch.setattr(Path, "read_text", real_read)
+    # Nothing was written over the other estimate's count.
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(first) == 1
+
+    counts.save()
+
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert (kept.get(first), kept.get(second)) == (1, 2)
+
+
+@pytest.mark.parametrize("content", ["not json", "[1, 2]"])
+def test_saving_page_counts_writes_over_a_file_that_is_not_page_counts(tmp_path, content):
+    file = tmp_path / "counts.json"
+    file.write_text(content, encoding="utf-8")
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(pdf, 4)
+
+    counts.save()
+
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 4
+
+
+def test_page_counts_that_cannot_be_moved_into_place_leave_no_part_written_behind(monkeypatch, tmp_path):
+    def refuse(source, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(rebuild_estimate.os, "replace", refuse)
+    counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
+    counts.put(_pdf(tmp_path, "a.pdf"), 1)
+
+    counts.save()
+
+    assert [path.name for path in tmp_path.iterdir()] == ["a.pdf"]
+
+
+def test_page_counts_without_a_file_are_not_saved(tmp_path):
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(_pdf(tmp_path, "a.pdf"), 1)
+
+    counts.save()
+
+    assert [path.name for path in tmp_path.iterdir()] == ["a.pdf"]
+
+
+def test_page_counts_that_cannot_be_saved_never_stop_the_estimate(tmp_path):
+    (tmp_path / "counts.json").mkdir()
+    counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
+    counts.put(_pdf(tmp_path, "a.pdf"), 1)
+
+    counts.save()
+
+    assert (tmp_path / "counts.json").is_dir()
+    # The part written before the move is not left behind.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.pdf", "counts.json"]
+
+
+def test_page_counts_file_is_beside_the_rebuild_log_in_the_index_folder():
+    settings = _settings()
+    settings.agent.index.index_directory = Path("index")
+
+    assert rebuild_estimate.page_counts_file(settings) == Path("index") / "page_counts.json"
+
+
+# read_sample with kept page counts
+
+
+def _opening(opened: list):
+    return lambda path: opened.append(path.name) or _Reader([_Page()] * 2)
+
+
+def test_read_sample_takes_kept_counts_without_opening_the_pdfs(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(4)]
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    for path in paths:
+        counts.put(path, 30)
+    opened, readings = [], []
+
+    # The time is up as soon as it starts, so only the one PDF that is always read is opened, for its text.
+    rebuild_estimate.read_sample(
+        paths, readings, seconds=1, clock=_ticks(0, 5), open_pdf=_opening(opened), order=list, counts=counts
+    )
+
+    assert opened == ["0.pdf"]
+    assert [reading.pages for reading in readings] == [2, 30, 30, 30]
+    assert [reading.kept for reading in readings] == [False, True, True, True]
+    assert readings[0].text_read is True
+
+
+def test_read_sample_spends_its_counting_time_on_pdfs_without_a_kept_count(tmp_path):
+    # Each look at the clock takes a second; counting has 60% of the 20 seconds. Kept counts take no time, so the
+    # time goes on the three PDFs without one, then on reading text.
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(6)]
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    for path in paths[:3]:
+        counts.put(path, 30)
+    opened, readings = [], []
+
+    rebuild_estimate.read_sample(
+        paths, readings, seconds=20, clock=_ticks(*range(100)), open_pdf=_opening(opened), order=list, counts=counts
+    )
+
+    assert [reading.pages for reading in readings] == [30, 30, 30, 2, 2, 2]
+    # Text is read first from the PDFs already open, and the time is up before a PDF with a kept count is opened.
+    assert opened == ["3.pdf", "4.pdf", "5.pdf"]
+    assert [reading.text_read for reading in readings] == [False, False, False, True, True, True]
+
+
+def test_read_sample_takes_the_kept_counts_before_opening_any_pdf(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(3)]
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(paths[2], 30)
+    readings, seen = [], []
+
+    def open_pdf(path):
+        seen.append([reading.pages for reading in readings])
+        return _Reader([_Page()] * 2)
+
+    rebuild_estimate.read_sample(paths, readings, open_pdf=open_pdf, order=list, counts=counts)
+
+    # Taken before the first PDF is opened, so a PDF slow to open cannot hold it back.
+    assert seen[0] == [30]
+
+
+def test_read_sample_opens_no_pdf_without_a_count_once_the_counting_time_is_up(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(3)]
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(paths[2], 30)
+    opened, readings = [], []
+
+    rebuild_estimate.read_sample(
+        paths, readings, seconds=1, clock=_ticks(0, 5), open_pdf=_opening(opened), order=list, counts=counts
+    )
+
+    # The kept count is in hand, so the time is up before the others are counted; the kept PDF is the one
+    # opened for its text, which also finds its real count.
+    assert opened == ["2.pdf"]
+    assert [(reading.pages, reading.text_read) for reading in readings] == [(2, True)]
+
+
+def test_read_sample_keeps_the_counts_of_the_pdfs_it_opened(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(2)]
+    file = tmp_path / "index" / "counts.json"
+
+    rebuild_estimate.read_sample(
+        paths, [], open_pdf=_opening([]), counts=rebuild_estimate.PageCounts.load(file, tmp_path)
+    )
+
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert [kept.get(path) for path in paths] == [2, 2]
+
+
+def test_read_sample_keeps_no_count_for_a_pdf_that_could_not_be_opened(tmp_path):
+    def open_pdf(path):
+        raise ValueError("not a pdf")
+
+    pdf = _pdf(tmp_path, "bad.pdf")
+    file = tmp_path / "counts.json"
+
+    rebuild_estimate.read_sample([pdf], [], open_pdf=open_pdf, counts=rebuild_estimate.PageCounts.load(file, tmp_path))
+
+    # It may be a PDF the drive could not fetch in time, so it is tried again next time.
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) is None
+
+
+def test_read_sample_counts_the_rest_after_the_text_so_the_next_estimate_has_every_count(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(3)]
+    file = tmp_path / "counts.json"
+    readings = []
+
+    rebuild_estimate.read_sample(
+        paths,
+        readings,
+        seconds=1,
+        clock=_ticks(0, 5),
+        open_pdf=_opening([]),
+        order=list,
+        counts=rebuild_estimate.PageCounts.load(file, tmp_path),
+    )
+
+    # The estimate works from the one PDF counted in time; the others are counted afterwards for next time.
+    assert len(readings) == 1
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert [kept.get(path) for path in paths] == [2, 2, 2]
+
+
+def test_read_sample_keeps_each_count_as_soon_as_it_is_made(tmp_path):
+    # A PDF a synced drive must fetch can take seconds, so the counts made so far are not held back for it.
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(2)]
+    file = tmp_path / "counts.json"
+    seen = []
+
+    def open_pdf(path):
+        seen.append(rebuild_estimate.PageCounts.load(file, tmp_path).get(paths[0]))
+        return _Reader([_Page()] * 2)
+
+    rebuild_estimate.read_sample(
+        paths, [], open_pdf=open_pdf, order=list, counts=rebuild_estimate.PageCounts.load(file, tmp_path)
+    )
+
+    assert seen == [None, 2]
+
+
+def test_read_sample_keeps_the_count_of_a_kept_pdf_opened_for_its_text(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    file = tmp_path / "counts.json"
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(pdf, 30)
+    counts.save()
+
+    rebuild_estimate.read_sample(
+        [pdf], [], open_pdf=_opening([]), counts=rebuild_estimate.PageCounts.load(file, tmp_path)
+    )
+
+    # Opening it for its text found its real count, which is kept in place of the old one.
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 2
+
+
+def test_read_sample_leaves_out_a_pdf_another_estimate_counted_meanwhile(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(2)]
+    file = tmp_path / "counts.json"
+    opened = []
+
+    def open_pdf(path):
+        opened.append(path.name)
+        # Another estimate counts the second PDF while this one is reading the first.
+        other = rebuild_estimate.PageCounts.load(file, tmp_path)
+        other.put(paths[1], 9)
+        other.save()
+        return _Reader([_Page()])
+
+    rebuild_estimate.read_sample(
+        paths,
+        [],
+        seconds=1,
+        clock=_ticks(0, 5),
+        open_pdf=open_pdf,
+        order=list,
+        counts=rebuild_estimate.PageCounts.load(file, tmp_path),
+    )
+
+    assert opened == ["0.pdf"]
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(paths[1]) == 9
+
+
+def test_read_sample_counts_nothing_more_without_a_file_to_keep_the_counts_in(tmp_path):
+    paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(3)]
+    opened = []
+
+    rebuild_estimate.read_sample(
+        paths,
+        [],
+        seconds=1,
+        clock=_ticks(0, 5),
+        open_pdf=_opening(opened),
+        order=list,
+        counts=rebuild_estimate.PageCounts(None, tmp_path),
+    )
+
+    assert opened == ["0.pdf"]
+
+
+def test_read_sample_reads_no_text_from_a_pdf_kept_with_no_pages(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 0)
+    opened, readings = [], []
+
+    rebuild_estimate.read_sample([pdf], readings, open_pdf=_opening(opened), counts=counts)
+
+    assert opened == []
+    assert readings == [PdfReading(pages=0, open_seconds=0.0, kept=True)]
+
+
+def test_read_sample_counts_a_kept_pdf_as_empty_once_it_cannot_be_opened_for_its_text(tmp_path):
+    def open_pdf(path):
+        raise ValueError("not a pdf")
+
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 30)
+    readings = []
+
+    rebuild_estimate.read_sample([pdf], readings, open_pdf=open_pdf, counts=counts)
+
+    assert [(reading.pages, reading.kept, reading.text_read) for reading in readings] == [(0, False, False)]
+
+
+def test_read_sample_keeps_no_count_for_a_pdf_left_over_that_cannot_be_opened(tmp_path):
+    good, bad = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
+    file = tmp_path / "counts.json"
+
+    def open_pdf(path):
+        if path == bad:
+            raise ValueError("not a pdf")
+        return _Reader([_Page()])
+
+    rebuild_estimate.read_sample(
+        [good, bad],
+        [],
+        seconds=1,
+        clock=_ticks(0, 5),
+        open_pdf=open_pdf,
+        order=list,
+        counts=rebuild_estimate.PageCounts.load(file, tmp_path),
+    )
+
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    assert (kept.get(good), kept.get(bad)) == (1, None)
+
+
+def test_read_sample_counts_a_pdf_whose_kept_count_is_out_of_date(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts(None, tmp_path)
+    counts.put(pdf, 30)
+    pdf.write_bytes(b"%PDF-1.4 replaced with a longer one")
+    counts, readings = _next_estimate(counts), []
+
+    rebuild_estimate.read_sample([pdf], readings, open_pdf=_opening([]), counts=counts)
+
+    assert [(reading.pages, reading.kept) for reading in readings] == [(2, False)]
+    assert counts.get(pdf) == 2
+
+
 # Embedding price
 
 
@@ -640,6 +1186,27 @@ def test_the_time_counts_reading_each_pdf_and_one_embedding_call():
     assert result.seconds == pytest.approx(2 + rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS)
 
 
+def test_pdfs_with_a_kept_count_take_as_long_to_open_as_those_opened():
+    kept = PdfReading(pages=10, open_seconds=0.0, kept=True)
+    opened = [_reading(seconds=0, open_seconds=1.0), _reading(seconds=0, open_seconds=3.0)]
+
+    result = rebuild_estimate.estimate_rebuild(_settings(), [*opened, kept], pdfs=3, citation_pdfs=0)
+
+    assert result.kept == 1
+    assert result.seconds == pytest.approx(
+        1 + 3 + 2 + 3 * rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS
+    )
+
+
+def test_pdfs_with_a_kept_count_add_no_opening_time_when_none_was_opened():
+    kept = PdfReading(pages=10, open_seconds=0.0, kept=True)
+
+    result = rebuild_estimate.estimate_rebuild(_settings(), [kept], pdfs=1, citation_pdfs=0)
+
+    assert result.pages == 10
+    assert result.seconds == pytest.approx(rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS)
+
+
 def test_pdfs_indexed_side_by_side_take_less_time():
     one = rebuild_estimate.estimate_rebuild(_settings(), [_reading()], pdfs=4, citation_pdfs=0)
     two = rebuild_estimate.estimate_rebuild(_settings(concurrency=2), [_reading()], pdfs=4, citation_pdfs=0)
@@ -654,6 +1221,7 @@ def test_pdfs_indexed_side_by_side_take_less_time():
 def test_estimate_files_reads_the_pdfs_to_index_and_counts_those_whose_citation_is_read(tmp_path):
     paper_dir = TINY_PDF.parent
     settings = _settings()
+    settings.agent.index.index_directory = tmp_path / "index"
     settings.agent.index.manifest_file = _manifest(tmp_path, [str(Path(TINY_PDF.name))])
 
     result = rebuild_estimate.estimate_files(settings, paper_dir, [TINY_PDF.name, "missing.pdf"])
@@ -673,6 +1241,26 @@ def test_estimate_files_reads_nothing_when_nothing_needs_indexing(monkeypatch):
     result = rebuild_estimate.estimate_files(_settings(), Path("papers"), [])
 
     assert result.pdfs == 0
+
+
+def test_estimate_files_keeps_the_page_counts_in_the_index_folder_for_the_next_estimate(monkeypatch, tmp_path):
+    settings = _settings()
+    settings.agent.index.index_directory = tmp_path / "index"
+    rebuild_estimate.estimate_files(settings, TINY_PDF.parent, [TINY_PDF.name])
+    file = tmp_path / "index" / rebuild_estimate.PAGE_COUNTS_NAME
+    assert rebuild_estimate.PageCounts.load(file, TINY_PDF.parent).get(TINY_PDF) == 1
+
+    given = []
+    read = rebuild_estimate.read_sample_in_time
+    monkeypatch.setattr(
+        rebuild_estimate,
+        "read_sample_in_time",
+        lambda paths, **kwargs: given.append(kwargs["counts"]) or read(paths, **kwargs),
+    )
+    result = rebuild_estimate.estimate_files(settings, TINY_PDF.parent, [TINY_PDF.name])
+
+    assert (given[0].file, given[0].get(TINY_PDF)) == (file, 1)
+    assert result.pages == 1
 
 
 # citation_pdfs
@@ -887,6 +1475,23 @@ def test_describe_sample_says_when_only_some_pdfs_were_read():
 
 def test_describe_sample_says_when_every_pdf_was_read():
     assert rebuild_estimate.describe_sample(3, 3) == "Worked out from all 3 PDFs, counting their pages and reading a page of some"
+
+
+def test_describe_sample_says_when_page_counts_were_kept_from_earlier_estimates():
+    assert rebuild_estimate.describe_sample(120, 120, kept=115) == (
+        "Worked out from the page counts of all 120 PDFs, 115 of them kept from earlier estimates, "
+        "and a page read from some"
+    )
+
+
+def test_describe_sample_still_says_it_is_a_sample_when_some_counts_were_kept():
+    assert rebuild_estimate.describe_sample(100, 120, kept=90) == rebuild_estimate.describe_sample(100, 120)
+
+
+def test_describe_passes_on_the_kept_page_counts():
+    lines = rebuild_estimate.describe(_estimate(kept=2))
+
+    assert lines[-1] == rebuild_estimate.describe_sample(2, 2, kept=2)
 
 
 def test_total_cost_adds_up_the_parts():

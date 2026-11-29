@@ -133,3 +133,20 @@ def test_describe_agent_type_names_paperqa_s_two_types_and_shows_any_other_as_it
     assert quality_presets.describe_agent_type("ToolSelector") == "Planned by the model"
     assert quality_presets.describe_agent_type("fake") == "Fixed steps"
     assert quality_presets.describe_agent_type("SomeOtherAgent") == "SomeOtherAgent"
+
+
+@pytest.mark.parametrize("name", [preset.name for preset in quality_presets.PRESETS])
+def test_paperqa_can_build_the_search_agent_for_every_preset(name):
+    # PaperQA builds its ToolSelector from the agent model's router; fhlmi 0.47 removed get_router (#174),
+    # which made every question with a planned search fail before any model call.
+    from aviary.core import ToolSelector
+
+    settings = Settings()
+    quality_presets.apply_preset(settings, name)
+
+    selector = settings.make_aviary_tool_selector(settings.agent.agent_type)
+
+    if settings.agent.agent_type == quality_presets.PLANNED_SEARCH:
+        assert isinstance(selector, ToolSelector)
+    else:
+        assert selector is None

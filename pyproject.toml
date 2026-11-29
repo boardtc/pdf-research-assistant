@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
+    # paper-qa 2026.3.18 builds its search agent with LiteLLMModel.get_router, which fhlmi 0.47 removed (#174).
+    "fhlmi>=0.45,<0.47",
     "paper-qa==2026.3.18",
     "paper-qa-pypdf[media]==2026.3.18",
     "pdfplumber",

@@ -233,6 +233,22 @@ def test_litellm_model_for_an_openai_compatible_server_adds_a_placeholder_key():
     }
 
 
+def test_paperqa_builds_the_search_agent_on_the_local_server_with_its_timeout():
+    # The planned-search agent sends its requests through the agent model's router (#174).
+    from aviary.core import ToolSelector
+    from paperqa import Settings
+
+    name, config = local_llm.litellm_model(OLLAMA_CONFIG)
+    settings = Settings(agent={"agent_llm": name, "agent_llm_config": config, "agent_type": "ToolSelector"})
+
+    selector = settings.make_aviary_tool_selector("ToolSelector")
+    router = settings.get_agent_llm().get_router()
+
+    assert isinstance(selector, ToolSelector)
+    assert router.model_list[0]["litellm_params"]["api_base"] == OLLAMA_CONFIG["address"]
+    assert router.timeout == local_llm.REQUEST_TIMEOUT_SECONDS
+
+
 def test_describe_answer_model_names_the_local_model_or_the_hosted_default():
     assert local_llm.describe_answer_model(OLLAMA_CONFIG, "gpt-4o-mini") == (
         "Answers come from the local model llama3.2 (Ollama at http://localhost:11434)."

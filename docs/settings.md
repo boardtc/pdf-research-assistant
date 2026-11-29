@@ -341,7 +341,7 @@ Counting every PDF of a library of 120 took 3.4 to 6.4 seconds, even with the PD
 
 When a rebuild ends, the page and the end of `rebuild.log` compare the estimate with what each response reported, for embeddings, reading citations and describing images and tables, then in all. Three things are kept apart:
 
-- **Estimated**: the estimate's tokens and cost for the PDFs the rebuild started. After a full run that is the estimate made before it; after a stop or a failure it is worked out again for only the PDFs it started, which takes a few seconds and makes no paid calls. PDFs already in the index are never in it.
+- **Estimated**: the estimate's tokens and cost for the PDFs the rebuild started. After a full run that is the estimate made before it; after a stop or a failure it is worked out again for only the PDFs it started, which takes a few seconds and makes no paid calls. A PDF counts as started once PaperQA has finished reading it, or failed to, or once one of its calls has been answered; one that PaperQA cancels before any answer, when another PDF's error ends the build, is left out. PDFs already in the index are never in it.
 - **Reported**: the tokens each response reported (`usage`: the prompt and reply tokens together) and how many calls were made, with the cost worked out from LiteLLM's price list from those tokens. A part with no calls says `no usage reported`, rather than 0.
 - **Billed**: not known. OpenAI's responses don't include it, and the app has no access to OpenAI's billing. The estimate is never put in its place.
 

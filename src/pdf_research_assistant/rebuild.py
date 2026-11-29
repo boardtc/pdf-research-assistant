@@ -11,6 +11,7 @@ from pathlib import Path
 import litellm
 from lmi.cost_tracker import GLOBAL_COST_TRACKER, enable_cost_tracking
 from paperqa.agents.search import get_directory_index
+from paperqa.docs import Docs
 from paperqa.settings import Settings
 from tantivy import Document
 from tenacity import stop_after_attempt
@@ -31,8 +32,8 @@ settings = build_settings()
 
 # How many PDFs were left unstarted because the app asked this rebuild to stop.
 stop_state = {"skipped": 0}
-# Whether PaperQA's build of the index ended with an error before every PDF was done, and the PDFs it started, as
-# paths under the PDF folder: those already in the index too, which PaperQA starts and then skips.
+# Whether PaperQA's build of the index ended with an error before every PDF was done, and the PDFs it began
+# reading, as paths under the PDF folder.
 run_state = {"failed": False, "started": []}
 # On Windows tantivy now and then fails to create one of the index's new files with "Access is denied" (#157).
 # A failed write is tried this many times in all, each time with a new writer and a slightly longer pause.
@@ -42,6 +43,8 @@ WRITE_RETRY_PAUSE_SECONDS = 0.5
 WRITE_ERROR_MARKERS = ("IoError", "IO error", "writer was killed", "worker thread encountered an error")
 # Set while PaperQA describes a PDF's images and tables, so their calls' cost is counted as enrichment.
 enriching = contextvars.ContextVar("enriching", default=False)
+# The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
+reading_pdf = contextvars.ContextVar("reading_pdf", default=None)
 ESTIMATE_HEADING = "Rough estimate before starting:"
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
@@ -63,16 +66,14 @@ class _StopCheckingSemaphore:
     starts. A PDF past this point is finished and saved as usual.
     """
 
-    def __init__(self, inner, on_start=lambda: None):
+    def __init__(self, inner):
         self._inner = inner
-        self._on_start = on_start
 
     async def __aenter__(self):
         await self._inner.__aenter__()
         if stop_requested():
             await self._inner.__aexit__(None, None, None)
             raise _StopRequested
-        self._on_start()
         return self
 
     async def __aexit__(self, *exc_info):
@@ -83,23 +84,61 @@ def stop_between_pdfs(process_file):
     """Wrap PaperQA's per-PDF step so that no new PDF starts after a stop was asked for.
 
     Nothing is cancelled or killed: PDFs under way finish, and PaperQA's own closing save of the index runs.
-    Each PDF that starts is added to run_state["started"], so the estimate can be compared for those alone.
     """
     signature = inspect.signature(process_file)
 
     async def stoppable_process_file(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
-        # PaperQA passes the PDF first, as its path under the PDF folder.
-        pdf = Path(str(next(iter(bound.arguments.values())))).as_posix()
-        bound.arguments["semaphore"] = _StopCheckingSemaphore(
-            bound.arguments["semaphore"], lambda: run_state["started"].append(pdf)
-        )
+        bound.arguments["semaphore"] = _StopCheckingSemaphore(bound.arguments["semaphore"])
         try:
             return await process_file(*bound.args, **bound.kwargs)
         except _StopRequested:
             stop_state["skipped"] += 1
 
     return stoppable_process_file
+
+
+def pdf_under_folder(path) -> str:
+    """Return a PDF's path under the PDF folder, as the list of PDFs to index gives it, or as given when it is
+    somewhere else."""
+    try:
+        return Path(path).absolute().relative_to(Path(PAPER_DIR).absolute()).as_posix()
+    except ValueError:
+        return Path(path).as_posix()
+
+
+def note_started(pdf: str) -> None:
+    if pdf not in run_state["started"]:
+        run_state["started"].append(pdf)
+
+
+def mark_started(aadd):
+    """Wrap PaperQA's reading of a PDF into a Docs, so the PDFs this rebuild really started are kept in
+    run_state["started"] and the estimate can be compared for those alone (#178).
+
+    PaperQA's process_file reads only a PDF the index does not hold. A PDF counts once its reading ends, with or
+    without an error of its own. When another PDF's error ends the build, PaperQA cancels the PDF it had just begun
+    reading, usually while that PDF waits for its first answer: it counts only if one of its calls was answered,
+    which CostCounter notes through reading_pdf.
+    """
+    signature = inspect.signature(aadd)
+
+    async def aadd_and_mark(*args, **kwargs):
+        pdf = pdf_under_folder(signature.bind(*args, **kwargs).arguments["path"])
+        token = reading_pdf.set(pdf)
+        try:
+            result = await aadd(*args, **kwargs)
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            note_started(pdf)
+            raise
+        finally:
+            reading_pdf.reset(token)
+        note_started(pdf)
+        return result
+
+    return aadd_and_mark
 
 
 def is_write_error(error: BaseException) -> bool:
@@ -255,6 +294,8 @@ async def async_main():
     original_search_index = paperqa_search.SearchIndex
     paperqa_search.process_file = stop_between_pdfs(original_process_file)
     paperqa_search.SearchIndex = capped_search_index = lock_capped_index(original_search_index)
+    original_aadd = Docs.aadd
+    Docs.aadd = mark_started(original_aadd)
     try:
         await get_directory_index(settings=settings, build=True)
     except* Exception as exc_group:
@@ -262,6 +303,7 @@ async def async_main():
     finally:
         paperqa_search.process_file = original_process_file
         paperqa_search.SearchIndex = original_search_index
+        Docs.aadd = original_aadd
         # A writer left by a failed write keeps the folder's writer lock until the process ends.
         for search_index in capped_search_index.opened:
             release_writer(search_index)
@@ -329,6 +371,9 @@ class CostCounter:
         reported = getattr(response, "usage", None)
         usage["prompt_tokens"] += getattr(reported, "prompt_tokens", 0) or 0
         usage["completion_tokens"] += getattr(reported, "completion_tokens", 0) or 0
+        # A PDF with an answered call made paid calls, even if it is cancelled before its reading ends.
+        if reading_pdf.get():
+            note_started(reading_pdf.get())
 
 
 def mark_enrichment(make_media_enricher):

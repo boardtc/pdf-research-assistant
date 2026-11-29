@@ -1280,36 +1280,171 @@ def test_cost_counter_counts_a_call_whose_usage_gives_no_token_counts(rebuild_in
     assert counter.usage["citations"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0}
 
 
-def test_the_stop_check_remembers_each_pdf_that_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
-    import anyio
-
-    stop = _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+def test_mark_started_records_the_pdf_paperqa_begins_reading(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
+    calls = []
 
-    async def original(rel_file_path, semaphore):
-        async with semaphore:
-            stop.write_text("stop", encoding="utf-8")
+    async def aadd(docs, path, citation=None):
+        calls.append((docs, path, citation))
+        return "added"
 
-    wrapped = module.stop_between_pdfs(original)
+    aadd_and_mark = module.mark_started(aadd)
 
-    async def run_two():
-        semaphore = anyio.Semaphore(1)
-        await wrapped(anyio.Path("sub") / "a.pdf", semaphore)
-        await wrapped(anyio.Path("b.pdf"), semaphore)
+    result = asyncio.run(aadd_and_mark("docs", path=Path("papers").absolute() / "sub" / "a.pdf", citation="c"))
 
-    asyncio.run(run_two())
-
-    # Kept as the paths under the PDF folder that the list of PDFs to index uses; b.pdf was turned away.
+    assert result == "added"
+    assert calls == [("docs", Path("papers").absolute() / "sub" / "a.pdf", "c")]
+    # Kept as the paths under the PDF folder that the list of PDFs to index uses.
     assert module.run_state["started"] == ["sub/a.pdf"]
 
 
-def test_paperqas_process_file_still_takes_the_pdf_first():
+def test_mark_started_finds_the_pdf_when_it_is_passed_by_position(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def aadd(docs, path):
+        return None
+
+    asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "b.pdf"))
+
+    assert module.run_state["started"] == ["b.pdf"]
+
+
+def test_mark_started_keeps_a_pdf_outside_the_pdf_folder_as_given(rebuild_index_module, workspace_tmp_path):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def aadd(docs, path):
+        return None
+
+    asyncio.run(module.mark_started(aadd)("docs", workspace_tmp_path / "elsewhere.pdf"))
+
+    assert module.run_state["started"] == [(workspace_tmp_path / "elsewhere.pdf").as_posix()]
+
+
+def test_mark_started_counts_a_pdf_whose_reading_fails(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def aadd(docs, path):
+        raise RuntimeError("Incorrect API key")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    # A failed PDF may still have made paid calls before its error.
+    assert module.run_state["started"] == ["a.pdf"]
+
+
+def test_mark_started_leaves_out_a_pdf_cancelled_before_any_answer(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def aadd(docs, path):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == []
+
+
+def test_mark_started_counts_a_cancelled_pdf_once_one_of_its_calls_was_answered(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    async def aadd(docs, path):
+        await counter(_completion_with_usage(400, 50))
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == ["a.pdf"]
+
+
+def test_mark_started_counts_a_pdf_once_however_many_of_its_calls_are_answered(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    async def aadd(docs, path):
+        await counter(_completion_with_usage(400, 50))
+        await counter(_embedding_with_usage(900))
+
+    asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == ["a.pdf"]
+
+
+def test_cost_counter_puts_no_pdf_down_as_started_for_a_call_outside_any_reading(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    asyncio.run(counter(_embedding_with_usage(900)))
+
+    assert module.run_state["started"] == []
+
+
+def test_a_pdf_turned_away_by_a_stop_is_not_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
+    import anyio
+
+    _stop_file(workspace_tmp_path, monkeypatch, exists=True)
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    aadd_and_mark = module.mark_started(mock.AsyncMock())
+
+    async def original(rel_file_path, semaphore):
+        async with semaphore:
+            await aadd_and_mark("docs", Path("papers").absolute() / rel_file_path)
+
+    asyncio.run(module.stop_between_pdfs(original)(anyio.Path("a.pdf"), anyio.Semaphore(1)))
+
+    assert module.run_state["started"] == []
+
+
+def test_main_marks_pdfs_started_only_while_the_directory_index_is_built(rebuild_index_module):
+    from paperqa.docs import Docs
+
+    original = Docs.aadd
+    seen = []
+
+    async def build(settings, build):
+        seen.append(Docs.aadd)
+
+    rebuild_index_module.get_directory_index = mock.AsyncMock(side_effect=build)
+
+    with mock.patch("builtins.print"):
+        asyncio.run(rebuild_index_module.async_main())
+
+    assert seen[0] is not original
+    assert Docs.aadd is original
+
+
+def test_main_puts_paperqas_reading_back_when_the_build_fails(rebuild_index_module):
+    from paperqa.docs import Docs
+
+    original = Docs.aadd
+    rebuild_index_module.get_directory_index = mock.AsyncMock(side_effect=ExceptionGroup("x", [ValueError("bad")]))
+
+    with mock.patch("builtins.print"):
+        asyncio.run(rebuild_index_module.async_main())
+
+    assert Docs.aadd is original
+
+
+def test_paperqas_process_file_still_reads_each_pdf_with_docs_aadd_by_its_path():
     import inspect
 
     from paperqa.agents import search
+    from paperqa.docs import Docs
 
-    assert next(iter(inspect.signature(search.process_file).parameters)) == "rel_file_path"
+    assert "tmp_docs.aadd(" in inspect.getsource(search.process_file)
+    assert search.Docs is Docs
+    assert list(inspect.signature(Docs.aadd).parameters)[:2] == ["self", "path"]
 
 
 def test_started_files_keeps_only_the_pdfs_to_index_that_started(rebuild_index_module):
@@ -1418,6 +1553,10 @@ def _run_main(module, workspace_tmp_path, monkeypatch, files, before, again, reb
 
     search_module.get_directory_index = mock.AsyncMock(side_effect=build)
     module.get_directory_index = search_module.get_directory_index
+    # PaperQA's reading of a PDF, which async_main wraps to mark the PDF as started.
+    from paperqa.docs import Docs
+
+    monkeypatch.setattr(Docs, "aadd", _read_pdf)
     estimates = [before] if again is None else [before, again]
     with mock.patch.object(module.rebuild_estimate, "estimate_files", side_effect=estimates) as estimate_files:
         with mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
@@ -1441,13 +1580,32 @@ async def _paperqa_starts(paths, stop=None, fail_after=None):
         await search_module.process_file(anyio.Path(path), semaphore=semaphore, new=new, stop=stop)
 
 
-async def _process_file(rel_file_path, semaphore, new, stop):
+# PDFs whose reading raises, as a PDF does when OpenAI turns its first call away.
+FAILING_PDFS = {"fails.pdf"}
+
+
+async def _read_pdf(docs, path, **kwargs):
+    """Stand in for PaperQA's Docs.aadd: one embedding call, or an error for a PDF that fails."""
+    import anyio
     from lmi.cost_tracker import GLOBAL_COST_TRACKER
 
+    if Path(path).name in FAILING_PDFS:
+        raise RuntimeError("Incorrect API key provided")
+    # Waiting for OpenAI's answer, which is where a PDF is cancelled when another PDF's error ends the build.
+    await anyio.sleep(0)
+    GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.00002
+    await GLOBAL_COST_TRACKER._callbacks[-1](_embedding_with_usage(950))
+
+
+async def _process_file(rel_file_path, semaphore, new, stop=None):
+    """Do what PaperQA's process_file does: take a turn, check the index, and read only a new PDF."""
+    from paperqa.docs import Docs
+
     async with semaphore:
+        # PaperQA then checks whether the index already holds the PDF, which does not wait once the index's file
+        # list has been read, so the PDF begins reading straight away.
         if new:
-            GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.00002
-            await GLOBAL_COST_TRACKER._callbacks[-1](_embedding_with_usage(950))
+            await Docs().aadd(path=Path("papers").absolute() / str(rel_file_path))
         if stop is not None:
             stop.write_text("stop", encoding="utf-8")
 
@@ -1520,6 +1678,36 @@ def test_a_failed_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module
     assert code == module.rebuild_client.FAILED_EXIT_CODE
     assert estimate_files.call_args_list[1] == mock.call(module.settings, Path("papers"), ["a.pdf"], local=False)
     assert record["estimate"] == module.estimate_record(again)
+
+
+def test_a_pdf_cancelled_as_its_turn_comes_after_another_failed_is_not_started(
+    rebuild_index_module, workspace_tmp_path, monkeypatch
+):
+    """#178: PaperQA runs every PDF in one task group. When one PDF's error leaves the concurrency limit, the
+    next PDF takes its turn and begins reading, and the group cancels it while it waits for its first answer."""
+    import anyio
+
+    module = rebuild_index_module
+    _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    search_module = sys.modules["paperqa.agents.search"]
+    search_module.process_file = _process_file
+    again = _rebuild_estimate(pdfs=1)
+
+    async def paperqa_build(**kwargs):
+        semaphore = anyio.Semaphore(1)
+        async with anyio.create_task_group() as group:
+            for path in ("fails.pdf", "next.pdf"):
+                group.start_soon(search_module.process_file, anyio.Path(path), semaphore, True)
+
+    code, estimate_files, record = _run_main(
+        module, workspace_tmp_path, monkeypatch, ["fails.pdf", "next.pdf"], _rebuild_estimate(pdfs=2), again, paperqa_build
+    )
+
+    assert code == module.rebuild_client.FAILED_EXIT_CODE
+    assert module.run_state["started"] == ["fails.pdf"]
+    assert estimate_files.call_args_list[1] == mock.call(module.settings, Path("papers"), ["fails.pdf"], local=False)
+    assert record["estimate"] == module.estimate_record(again)
+    assert record["usage"]["embeddings"]["calls"] == 0
 
 
 def test_print_estimate_returns_the_pdfs_and_the_estimate_for_the_comparison(rebuild_index_module):

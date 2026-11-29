@@ -113,6 +113,8 @@ def _fake_settings(**changes):
         agent=SimpleNamespace(
             index=SimpleNamespace(
                 paper_directory=values["paper_directory"],
+                # Where the rebuild estimate keeps its page counts; the fake PDFs are never counted, so none are.
+                index_directory=Path(r"C:\index"),
                 use_absolute_paper_directory=values["use_absolute_paper_directory"],
                 manifest_file=values["manifest_file"],
                 recurse_subdirectories=values["recurse_subdirectories"],

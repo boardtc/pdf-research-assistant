@@ -16,15 +16,20 @@ have to be fetched first, so the PDFs are read for a few seconds only, and the r
 Most of that time goes on counting pages, which matters most: PDFs differ far more in length than in how much text
 a page holds, and a library usually has a few books among many short papers, so a small sample can be several times
 out either way. On a library of 120 PDFs (27 Nov 2026), a sample of 12 that happened to include a 289-page book put
-the library at 6,600 pages against its real 3,163; counting the pages from the count each PDF records takes about
-25 ms a PDF, so the whole of that library is counted in the time. The middle page of some of the PDFs then gives the
+the library at 6,600 pages against its real 3,163. Counting the pages from the count each PDF records took 3.4 to
+6.4 seconds for the whole of that library, even with the PDFs fetched, so a busy computer counted only 10 of them and
+put the library at 4,284 pages. So each count is kept in INDEX_DIR, and the next estimate opens only the PDFs it has
+no count for (#169). The middle page of some of the PDFs then gives the
 text per page, counted in tokens with the embedding model's own tokenizer: one page from each of many PDFs comes
 closer than a few pages from fewer, since PDFs differ more than their pages do. (Scaling the PDFs not read by their
 file size was tried on the same library and was no closer, since some are mostly pictures.) Pictures are not
 counted in the PDFs: they are guessed from a typical page, as for the question estimate.
 """
 
+import contextlib
+import json
 import math
+import os
 import random
 import threading
 import time
@@ -73,6 +78,9 @@ START_AND_FINISH_SECONDS = 80
 # times too long, as that run was slowed by the index write failures of #157. A busy computer takes longer.
 PDF_SECONDS = 4.5
 
+# The file in INDEX_DIR, beside rebuild.log, that keeps each PDF's page count for the next estimate.
+PAGE_COUNTS_NAME = "page_counts.json"
+
 NOTHING_TO_INDEX_NOTE = (
     "No PDF needs indexing, so nothing is sent to the embedding model and the rebuild costs nothing"
 )
@@ -92,6 +100,8 @@ class PdfReading:
     characters: int | None = None
     seconds_per_page: float | None = None
     tokens: int | None = None
+    # The page count was kept from an earlier estimate and the PDF was not opened, so its open time is not known.
+    kept: bool = False
 
     @property
     def text_read(self) -> bool:
@@ -121,6 +131,8 @@ class RebuildEstimate:
     local: bool = False
     # Calls to the answer model for each citation read: 2 with PaperQA's use_doc_details on, 1 with it off.
     citation_calls: int = 2
+    # How many of those read had their page count kept from an earlier estimate, and were not opened.
+    kept: int = 0
     # Tokens sent and received in all to read the citations and to describe the pictures, for comparing with the
     # usage the responses report after the rebuild (#172). The embedding tokens are embedding_tokens.
     citation_tokens: int = 0
@@ -217,6 +229,108 @@ def spread_order(paths: list[Path]) -> list[Path]:
     return mixed
 
 
+class PageCounts:
+    """The page count of each PDF an estimate has counted, kept in `INDEX_DIR` for the estimates after it.
+
+    Each is kept by the PDF's path under the PDF folder, with its size and modification time, so a PDF that has
+    changed or been replaced is counted again. A missing or unreadable file counts as empty, and one that cannot be
+    written is left as it is: the counts only save time.
+    """
+
+    def __init__(self, file: Path | None = None, paper_dir: Path = Path("."), entries: dict | None = None):
+        self.file = file
+        self.paper_dir = Path(paper_dir)
+        self.entries = entries if entries is not None else {}
+        # The PDFs counted since loading, the only counts a save writes over the file's.
+        self.counted: set[str] = set()
+        # The size and modification time of each file, from one listing of each folder.
+        self.listed: dict[Path, dict[str, os.stat_result]] = {}
+
+    @classmethod
+    def load(cls, file: Path, paper_dir: Path) -> "PageCounts":
+        try:
+            entries = json.loads(Path(file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            entries = {}
+        return cls(file, paper_dir, entries if isinstance(entries, dict) else {})
+
+    def key(self, path: Path) -> str:
+        try:
+            return Path(path).relative_to(self.paper_dir).as_posix()
+        except ValueError:
+            return Path(path).as_posix()
+
+    def stat(self, path: Path) -> os.stat_result:
+        """Return a PDF's size and modification time, as its folder listed them when first asked.
+
+        Asking for each PDF on its own took 15 seconds for a library of 120 on a synced drive (28 Nov 2026), and
+        listing their 16 folders 1.2 seconds. A folder that cannot be listed is asked PDF by PDF.
+        """
+        path = Path(path)
+        if path.parent not in self.listed:
+            try:
+                with os.scandir(path.parent) as entries:
+                    self.listed[path.parent] = {entry.name: entry.stat() for entry in entries}
+            except OSError:
+                self.listed[path.parent] = {}
+        found = self.listed[path.parent].get(path.name)
+        return found if found is not None else path.stat()
+
+    def get(self, path: Path) -> int | None:
+        """Return the kept count of an unchanged PDF, or None."""
+        entry = self.entries.get(self.key(path))
+        try:
+            stat = self.stat(path)
+            if (entry["size"], entry["mtime_ns"]) == (stat.st_size, stat.st_mtime_ns) and isinstance(
+                entry["pages"], int
+            ):
+                return entry["pages"]
+        except (OSError, TypeError, KeyError):
+            pass
+        return None
+
+    def put(self, path: Path, pages: int) -> None:
+        try:
+            stat = self.stat(path)
+        except OSError:
+            return
+        key = self.key(path)
+        self.entries[key] = {"pages": pages, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        self.counted.add(key)
+
+    def save(self) -> None:
+        """Add the new counts to the file, keeping those another estimate has added to it meanwhile."""
+        if self.file is None:
+            return
+        try:
+            entries = json.loads(self.file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            entries = {}
+        except OSError:
+            # Briefly locked on Windows while another estimate moves its save into place: this estimate's counts
+            # are saved with its next one, rather than writing over the others'.
+            return
+        except ValueError:
+            entries = {}
+        entries = entries if isinstance(entries, dict) else {}
+        entries.update({key: self.entries[key] for key in self.counted})
+        # Named for this estimate, as two can run at once: the app's and a rebuild's from a terminal.
+        partial = self.file.with_name(f"{self.file.name}.{os.getpid()}.{threading.get_ident()}.partial")
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            # Written whole and then moved into place, so an estimate never reads a half-written file.
+            partial.write_text(json.dumps(entries, indent=1, sort_keys=True), encoding="utf-8")
+            os.replace(partial, self.file)
+        except OSError:
+            with contextlib.suppress(OSError):
+                partial.unlink(missing_ok=True)
+
+
+def page_counts_file(settings: object) -> Path:
+    """Return where the page counts are kept: beside the rebuild log, in the folder PaperQA keeps its indexes in."""
+    return Path(settings.agent.index.index_directory) / PAGE_COUNTS_NAME
+
+
 def read_sample(
     paths: list[Path],
     readings: list[PdfReading],
@@ -225,25 +339,61 @@ def read_sample(
     open_pdf: Callable = pypdf.PdfReader,
     order: Callable[[list[Path]], list[Path]] = spread_order,
     count_tokens: Callable[[str], int] = estimate_tokens,
+    counts: PageCounts | None = None,
 ) -> None:
     """Count the pages of PDFs into readings, then read some of their text, until the time is up.
 
-    At least one PDF is counted and read. Readings are added and then completed in place, so what is in the list
-    can be used at any moment.
+    The page counts kept from earlier estimates are taken first, without opening those PDFs, so the time goes on
+    the PDFs with no kept count, and then on reading text, first from the PDFs already open. At least one PDF is
+    counted or read. Readings are added and then completed in place, so what is in the list can be used at any
+    moment. Each new count is kept as soon as it is made; with a file to keep them in, the PDFs left uncounted are
+    counted afterwards, for next time.
     """
+    counts = counts if counts is not None else PageCounts()
     start = clock()
-    opened = []
+    opened, unopened, uncounted = [], [], []
+    # The kept counts first, as they are in hand at once, while a PDF a synced drive must fetch can take seconds.
+    to_count = []
     for path in order(list(paths)):
+        pages = counts.get(path)
+        if pages is None:
+            to_count.append(path)
+            continue
+        readings.append(PdfReading(pages=pages, open_seconds=0.0, kept=True))
+        if pages:
+            unopened.append((len(readings) - 1, None, path))
+    for path in to_count:
         if readings and clock() >= start + seconds * COUNTING_SHARE:
-            break
+            uncounted.append(path)
+            continue
         reader, reading = open_and_count(path, open_pdf, clock)
         readings.append(reading)
         if reading.pages:
-            opened.append((len(readings) - 1, reader))
-    for number, (index, reader) in enumerate(opened):
+            # Kept straight away: a PDF a synced drive must fetch can take seconds, and the page may move on first.
+            counts.put(path, reading.pages)
+            counts.save()
+            opened.append((len(readings) - 1, reader, path))
+    for number, (index, reader, path) in enumerate(opened + unopened):
         if number and clock() >= start + seconds:
-            return
+            break
+        if reader is None:
+            reader, reading = open_and_count(path, open_pdf, clock)
+            readings[index] = reading
+            if not reading.pages:
+                continue
+            counts.put(path, reading.pages)
+            counts.save()
         readings[index] = read_text(reader, readings[index], clock, count_tokens)
+    if counts.file is None:
+        return
+    for path in uncounted:
+        # Another estimate counting at the same time may have counted it already.
+        if PageCounts.load(counts.file, counts.paper_dir).get(path) is not None:
+            continue
+        reader, reading = open_and_count(path, open_pdf, clock)
+        if reading.pages:
+            counts.put(path, reading.pages)
+            counts.save()
 
 
 def read_sample_in_time(
@@ -253,6 +403,7 @@ def read_sample_in_time(
     open_pdf: Callable = pypdf.PdfReader,
     order: Callable[[list[Path]], list[Path]] = spread_order,
     count_tokens: Callable[[str], int] = estimate_tokens,
+    counts: PageCounts | None = None,
 ) -> list[PdfReading]:
     """Read a sample of the PDFs, and return what was read by the time the wait is over.
 
@@ -262,7 +413,7 @@ def read_sample_in_time(
     worker = threading.Thread(
         target=read_sample,
         args=(paths, readings, seconds),
-        kwargs={"open_pdf": open_pdf, "order": order, "count_tokens": count_tokens},
+        kwargs={"open_pdf": open_pdf, "order": order, "count_tokens": count_tokens, "counts": counts},
         daemon=True,
     )
     worker.start()
@@ -348,6 +499,7 @@ def estimate_rebuild(
         citation_pdfs=citation_pdfs,
         citation_model=settings.llm,
         citation_calls=2 if settings.parsing.use_doc_details else 1,
+        kept=sum(1 for reading in readings if reading.kept),
         enrichment_model=settings.parsing.enrichment_llm if enrich else None,
         whole_page=whole_page,
         local=local,
@@ -399,8 +551,15 @@ def estimate_rebuild(
         * tokens_per_character
     )
 
+    # A PDF whose count was kept was not opened, so it is taken to open as quickly as those that were.
+    measured = [reading.open_seconds for reading in readings if not reading.kept]
+    kept_open_seconds = sum(measured) / len(measured) if measured else 0.0
     seconds = (
-        sum(reading.open_seconds + reading.pages * seconds_per_page for reading in readings) * scale
+        sum(
+            (kept_open_seconds if reading.kept else reading.open_seconds) + reading.pages * seconds_per_page
+            for reading in readings
+        )
+        * scale
         + pdfs * PDF_SECONDS
         + citation_pdfs * empty["citation_calls"] * estimate.call_seconds(CITATION_OUTPUT_TOKENS)
     )
@@ -462,7 +621,15 @@ def manifest_location(settings: object) -> Path | None:
 def estimate_files(settings: object, paper_dir: Path, files: list[str], local: bool = False) -> RebuildEstimate:
     """Estimate indexing these PDFs, as paths under the PDF folder."""
     paths = [Path(paper_dir) / file for file in files]
-    readings = read_sample_in_time(paths, count_tokens=token_counter(settings.embedding)) if files else []
+    readings = (
+        read_sample_in_time(
+            paths,
+            count_tokens=token_counter(settings.embedding),
+            counts=PageCounts.load(page_counts_file(settings), paper_dir),
+        )
+        if files
+        else []
+    )
     return estimate_rebuild(settings, readings, len(files), citation_pdfs(settings, paper_dir, files), local)
 
 
@@ -488,11 +655,16 @@ def describe_time(seconds: float | None) -> str:
     return f"about {seconds / 3600:.1f} hours"
 
 
-def describe_sample(read: int, pdfs: int) -> str:
+def describe_sample(read: int, pdfs: int, kept: int = 0) -> str:
     if read < pdfs:
         return (
             f"Worked out from {read} of the {pdfs} PDFs, counting their pages and reading a page of some, "
             "because reading them all would hold up the page. The rest are assumed to be like them"
+        )
+    if kept:
+        return (
+            f"Worked out from the page counts of all {pdfs} PDFs, {kept} of them kept from earlier estimates, "
+            "and a page read from some"
         )
     return f"Worked out from all {pdfs} PDFs, counting their pages and reading a page of some"
 
@@ -532,5 +704,5 @@ def describe(result: RebuildEstimate) -> list[str]:
             f"{WHOLE_PAGE_NOTE if result.whole_page else PICTURE_GUESS_NOTE}"
         )
     lines.append(f"Rough total: {describe_cost(result.total_cost)}, {describe_time(result.seconds)}")
-    lines.append(describe_sample(result.read, result.pdfs))
+    lines.append(describe_sample(result.read, result.pdfs, result.kept))
     return lines

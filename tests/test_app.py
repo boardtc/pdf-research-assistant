@@ -4281,6 +4281,51 @@ def test_a_stopped_rebuild_says_what_it_cost_so_far(pdf_research_assistant_modul
     module.st.markdown.assert_any_call(module.rebuild_client.describe_cost(costs))
 
 
+def _rebuild_comparison():
+    usage = {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}
+    none = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    part = {"tokens": 0, "cost": 0.0}
+    return {
+        "usage": {"embeddings": usage, "enrichment": none, "citations": none},
+        "estimate": {"pdfs": 1, "embeddings": {"tokens": 1000, "cost": 0.00002}, "citations": part, "enrichment": part},
+    }
+
+
+def test_a_finished_rebuild_compares_the_estimate_with_the_reported_usage(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    module.st.markdown.reset_mock()
+    costs = {"embeddings": 0.00002, "enrichment": 0.0, "citations": 0.0}
+    comparison = _rebuild_comparison()
+
+    module.render_rebuild_result({"ok": True, "log_path": "x", "lines": [], "cost": costs, "comparison": comparison})
+
+    module.st.markdown.assert_any_call(module.rebuild_client.format_comparison(costs, comparison))
+
+
+def test_a_stopped_rebuild_compares_the_estimate_for_the_pdfs_it_started(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    module.st.markdown.reset_mock()
+    costs = {"embeddings": 0.00002, "enrichment": 0.0, "citations": 0.0}
+    comparison = _rebuild_comparison()
+    index = {"usable": True, "indexed": 1}
+
+    module.render_rebuild_result(
+        {"ok": False, "stopped": True, "log_path": "x", "lines": [], "index": index, "cost": costs, "comparison": comparison}
+    )
+
+    module.st.markdown.assert_any_call(module.rebuild_client.format_comparison(costs, comparison))
+
+
+def test_a_rebuild_without_a_usage_record_shows_only_its_cost(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    module.st.markdown.reset_mock()
+    costs = {"embeddings": 0.01, "enrichment": 0.0, "citations": 0.0}
+
+    module.render_rebuild_result({"ok": True, "log_path": "x", "lines": [], "cost": costs, "comparison": None})
+
+    module.st.markdown.assert_called_once_with(module.rebuild_client.describe_cost(costs))
+
+
 def test_a_rebuild_that_left_no_cost_record_says_so(pdf_research_assistant_module):
     module = pdf_research_assistant_module
     module.st.caption.reset_mock()

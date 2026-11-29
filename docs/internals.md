@@ -109,7 +109,7 @@ These are created as you use the app. The ones in the project folder are ignored
 | `last_index.json` | `INDEX_DIR` | The settings of the last built index, for the changed-settings warning |
 | `rebuild.log` | `INDEX_DIR` | Output of the last rebuild started from the app |
 | `rebuild.stop` | `INDEX_DIR` | Written by **Stop rebuild** to ask a running rebuild to stop |
-| `rebuild.cost.json` | `INDEX_DIR` | What the last rebuild started from the app really cost, by kind of call |
+| `rebuild.cost.json` | `INDEX_DIR` | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
 | `answers/` | `INDEX_DIR` | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 
 ## Windows notes

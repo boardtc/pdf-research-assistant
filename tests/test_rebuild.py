@@ -1139,8 +1139,10 @@ def test_rebuild_counting_costs_reports_what_each_kind_of_call_cost(rebuild_inde
             asyncio.run(module.rebuild_counting_costs())
 
     costs = {"embeddings": pytest.approx(0.002), "enrichment": 0.0, "citations": 0.0}
-    assert json.loads(cost_file.read_text(encoding="utf-8")) == costs
-    print_mock.assert_called_with(module.rebuild_client.describe_cost(json.loads(cost_file.read_text(encoding="utf-8"))))
+    record = json.loads(cost_file.read_text(encoding="utf-8"))
+    assert {kind: record[kind] for kind in module.rebuild_client.COST_KINDS} == costs
+    assert record["usage"]["embeddings"]["calls"] == 1
+    print_mock.assert_any_call(module.rebuild_client.describe_cost(module.rebuild_client.read_cost(cost_file)))
     assert Settings.make_media_enricher is original_enricher
     assert GLOBAL_COST_TRACKER._callbacks == callbacks_before
 
@@ -1154,7 +1156,9 @@ def test_rebuild_counting_costs_still_reports_the_cost_when_the_rebuild_fails(re
             with pytest.raises(RuntimeError):
                 asyncio.run(module.rebuild_counting_costs())
 
-    print_mock.assert_called_once_with(module.rebuild_client.describe_cost(module.rebuild_client.empty_costs()))
+    assert print_mock.call_args_list[0] == mock.call(
+        module.rebuild_client.describe_cost(module.rebuild_client.empty_costs())
+    )
 
 
 def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild_index_module):
@@ -1196,9 +1200,333 @@ def test_main_prints_the_estimate_before_the_rebuild_starts(rebuild_index_module
     async def rebuild():
         order.append("rebuild")
 
-    with mock.patch.object(module, "print_estimate", side_effect=lambda: order.append("estimate")):
+    with mock.patch.object(module, "print_estimate", side_effect=lambda: order.append("estimate") or ([], None)):
         with mock.patch.object(module, "async_main", side_effect=rebuild):
             with mock.patch("builtins.print"):
                 assert module.main() == 0
 
     assert order == ["estimate", "rebuild"]
+
+
+# The estimate against the usage the responses reported (#172).
+
+
+def _embedding_with_usage(tokens):
+    import litellm
+
+    return litellm.EmbeddingResponse(usage=litellm.Usage(prompt_tokens=tokens, total_tokens=tokens))
+
+
+def _completion_with_usage(prompt, completion):
+    import litellm
+
+    return litellm.ModelResponse(usage=litellm.Usage(prompt_tokens=prompt, completion_tokens=completion))
+
+
+def _rebuild_estimate(pdfs=1, read=1, **changes):
+    from pdf_research_assistant.rebuild_estimate import RebuildEstimate
+
+    values = dict(
+        pdfs=pdfs,
+        read=read,
+        pages=10 * pdfs,
+        embedding_model="text-embedding-3-small",
+        embedding_tokens=1000 * pdfs,
+        embedding_cost=0.00002 * pdfs,
+        citation_pdfs=pdfs,
+        citation_model="gpt-4o-mini",
+        citation_cost=0.0001 * pdfs,
+        enrichment_model=None,
+        pictures=0,
+        enrichment_cost=0.0,
+        seconds=90.0,
+        citation_calls=1,
+        citation_tokens=500 * pdfs,
+        enrichment_tokens=0,
+    )
+    return RebuildEstimate(**(values | changes))
+
+
+def test_cost_counter_adds_each_responses_reported_tokens_and_a_call_to_its_kind(rebuild_index_module):
+    module = rebuild_index_module
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    async def calls():
+        await counter(_embedding_with_usage(900))
+        await counter(_embedding_with_usage(100))
+        await counter(_completion_with_usage(400, 50))
+        token = module.enriching.set(True)
+        try:
+            await counter(_completion_with_usage(1200, 250))
+        finally:
+            module.enriching.reset(token)
+
+    asyncio.run(calls())
+
+    assert counter.usage == {
+        "embeddings": {"calls": 2, "prompt_tokens": 1000, "completion_tokens": 0},
+        "enrichment": {"calls": 1, "prompt_tokens": 1200, "completion_tokens": 250},
+        "citations": {"calls": 1, "prompt_tokens": 400, "completion_tokens": 50},
+    }
+
+
+def test_cost_counter_counts_a_call_whose_usage_gives_no_token_counts(rebuild_index_module):
+    module = rebuild_index_module
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+    response = mock.Mock(usage=mock.Mock(prompt_tokens=None, completion_tokens=None))
+
+    asyncio.run(counter(response))
+
+    assert counter.usage["citations"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0}
+
+
+def test_the_stop_check_remembers_each_pdf_that_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
+    import anyio
+
+    stop = _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def original(rel_file_path, semaphore):
+        async with semaphore:
+            stop.write_text("stop", encoding="utf-8")
+
+    wrapped = module.stop_between_pdfs(original)
+
+    async def run_two():
+        semaphore = anyio.Semaphore(1)
+        await wrapped(anyio.Path("sub") / "a.pdf", semaphore)
+        await wrapped(anyio.Path("b.pdf"), semaphore)
+
+    asyncio.run(run_two())
+
+    # Kept as the paths under the PDF folder that the list of PDFs to index uses; b.pdf was turned away.
+    assert module.run_state["started"] == ["sub/a.pdf"]
+
+
+def test_paperqas_process_file_still_takes_the_pdf_first():
+    import inspect
+
+    from paperqa.agents import search
+
+    assert next(iter(inspect.signature(search.process_file).parameters)) == "rel_file_path"
+
+
+def test_started_files_keeps_only_the_pdfs_to_index_that_started(rebuild_index_module):
+    module = rebuild_index_module
+    # PaperQA starts every PDF in scope, and skips one the index already holds.
+    module.run_state["started"] = ["old.pdf", "new.pdf"]
+
+    assert module.started_files(["new.pdf", "unstarted.pdf"]) == ["new.pdf"]
+
+
+def test_the_estimate_made_before_the_run_is_kept_when_every_pdf_started(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = ["a.pdf", "b.pdf"]
+    before = _rebuild_estimate(pdfs=2)
+
+    with mock.patch.object(module.rebuild_estimate, "estimate_files") as estimate_files:
+        assert module.estimate_started(["a.pdf", "b.pdf"], before) is before
+
+    estimate_files.assert_not_called()
+
+
+def test_the_estimate_is_worked_out_again_for_only_the_pdfs_that_started(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = ["a.pdf"]
+    again = _rebuild_estimate(pdfs=1)
+
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=again) as estimate_files:
+        assert module.estimate_started(["a.pdf", "b.pdf"], _rebuild_estimate(pdfs=2)) is again
+
+    estimate_files.assert_called_once_with(module.settings, Path("papers"), ["a.pdf"], local=False)
+
+
+def test_an_estimate_that_cannot_be_worked_out_again_is_left_out(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", side_effect=OSError("gone")):
+        with mock.patch("builtins.print") as print_mock:
+            assert module.estimate_started(["a.pdf"], _rebuild_estimate()) is None
+
+    print_mock.assert_called_once_with(f"{module.ESTIMATE_AGAIN_FAILED} gone")
+
+
+def test_estimate_record_keeps_each_parts_tokens_and_cost(rebuild_index_module):
+    record = rebuild_index_module.estimate_record(_rebuild_estimate(pdfs=2))
+
+    assert record == {
+        "pdfs": 2,
+        "embeddings": {"tokens": 2000, "cost": pytest.approx(0.00004)},
+        "citations": {"tokens": 1000, "cost": pytest.approx(0.0002)},
+        "enrichment": {"tokens": 0, "cost": 0.0},
+    }
+
+
+def test_estimate_record_leaves_the_tokens_unknown_when_no_pdf_could_be_read(rebuild_index_module):
+    record = rebuild_index_module.estimate_record(
+        _rebuild_estimate(pdfs=2, read=0, embedding_cost=None, citation_cost=None)
+    )
+
+    assert record["embeddings"] == {"tokens": None, "cost": None}
+    assert record["citations"] == {"tokens": None, "cost": None}
+
+
+def test_estimate_record_of_nothing_to_index_is_all_zero(rebuild_index_module):
+    record = rebuild_index_module.estimate_record(
+        _rebuild_estimate(pdfs=0, read=0, embedding_tokens=0, citation_tokens=0, embedding_cost=0.0, citation_cost=0.0)
+    )
+
+    assert record["embeddings"] == {"tokens": 0, "cost": 0.0}
+
+
+def test_estimate_record_of_no_estimate_is_none(rebuild_index_module):
+    assert rebuild_index_module.estimate_record(None) is None
+
+
+def test_report_costs_writes_and_prints_the_comparison(rebuild_index_module, workspace_tmp_path, monkeypatch):
+    module = rebuild_index_module
+    cost_file = workspace_tmp_path / "rebuild.cost.json"
+    monkeypatch.setenv(module.rebuild_client.COST_ENV, str(cost_file))
+    costs = {"embeddings": 0.00002, "enrichment": 0.0, "citations": 0.0001}
+    usage = module.rebuild_client.empty_usage() | {
+        "embeddings": {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}
+    }
+
+    with mock.patch("builtins.print") as print_mock:
+        module.report_costs(costs, usage, _rebuild_estimate())
+
+    comparison = {"usage": usage, "estimate": module.estimate_record(_rebuild_estimate())}
+    assert json.loads(cost_file.read_text(encoding="utf-8")) == costs | comparison
+    assert print_mock.call_args_list == [
+        mock.call(module.rebuild_client.describe_cost(costs)),
+        mock.call(module.rebuild_client.format_comparison(costs, comparison)),
+    ]
+
+
+def _run_main(module, workspace_tmp_path, monkeypatch, files, before, again, rebuild):
+    """Run the rebuild's main with the PDFs to index, the estimates made, and PaperQA's build faked."""
+    cost_file = workspace_tmp_path / "rebuild.cost.json"
+    monkeypatch.setenv(module.rebuild_client.COST_ENV, str(cost_file))
+    module.get_files_to_index = mock.Mock(return_value=files)
+    module.get_indexed_doc_count = mock.Mock(return_value=1)
+    search_module = sys.modules["paperqa.agents.search"]
+
+    async def build(**kwargs):
+        await rebuild(**kwargs)
+
+    search_module.get_directory_index = mock.AsyncMock(side_effect=build)
+    module.get_directory_index = search_module.get_directory_index
+    estimates = [before] if again is None else [before, again]
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", side_effect=estimates) as estimate_files:
+        with mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
+            with mock.patch("builtins.print"):
+                code = module.main()
+    return code, estimate_files, json.loads(cost_file.read_text(encoding="utf-8"))
+
+
+async def _paperqa_starts(paths, stop=None, fail_after=None):
+    """Do what PaperQA's build does: pass each PDF in scope to process_file, which embeds only a new one.
+
+    async_main has swapped the stop check in as process_file, around the fake one the fixture gave it.
+    """
+    import anyio
+
+    search_module = sys.modules["paperqa.agents.search"]
+    semaphore = anyio.Semaphore(1)
+    for number, (path, new) in enumerate(paths):
+        if fail_after is not None and number == fail_after:
+            raise RuntimeError("a PDF could not be parsed")
+        await search_module.process_file(anyio.Path(path), semaphore=semaphore, new=new, stop=stop)
+
+
+async def _process_file(rel_file_path, semaphore, new, stop):
+    from lmi.cost_tracker import GLOBAL_COST_TRACKER
+
+    async with semaphore:
+        if new:
+            GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.00002
+            await GLOBAL_COST_TRACKER._callbacks[-1](_embedding_with_usage(950))
+        if stop is not None:
+            stop.write_text("stop", encoding="utf-8")
+
+
+def test_with_one_pdf_already_indexed_only_the_new_one_is_estimated_and_compared(
+    rebuild_index_module, workspace_tmp_path, monkeypatch
+):
+    module = rebuild_index_module
+    _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    sys.modules["paperqa.agents.search"].process_file = _process_file
+    before = _rebuild_estimate(pdfs=1)
+
+    code, estimate_files, record = _run_main(
+        module,
+        workspace_tmp_path,
+        monkeypatch,
+        # The list of PDFs to index leaves out old.pdf, which the index already holds.
+        ["new.pdf"],
+        before,
+        None,
+        lambda **kwargs: _paperqa_starts([("old.pdf", False), ("new.pdf", True)]),
+    )
+
+    assert code == 0
+    assert estimate_files.call_args_list == [mock.call(module.settings, Path("papers"), ["new.pdf"], local=False)]
+    assert record["estimate"] == module.estimate_record(before)
+    assert record["estimate"]["pdfs"] == 1
+    assert record["usage"]["embeddings"] == {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}
+
+
+def test_a_stopped_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
+    module = rebuild_index_module
+    stop = _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    sys.modules["paperqa.agents.search"].process_file = _process_file
+    again = _rebuild_estimate(pdfs=1)
+
+    code, estimate_files, record = _run_main(
+        module,
+        workspace_tmp_path,
+        monkeypatch,
+        ["a.pdf", "b.pdf"],
+        _rebuild_estimate(pdfs=2),
+        again,
+        # A stop is asked for while a.pdf is indexed, so b.pdf is not started.
+        lambda **kwargs: _paperqa_starts([("a.pdf", True), ("b.pdf", True)], stop=stop),
+    )
+
+    assert code == module.rebuild_client.STOPPED_EXIT_CODE
+    assert estimate_files.call_args_list[1] == mock.call(module.settings, Path("papers"), ["a.pdf"], local=False)
+    assert record["estimate"] == module.estimate_record(again)
+    assert record["usage"]["embeddings"]["calls"] == 1
+
+
+def test_a_failed_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
+    module = rebuild_index_module
+    _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    sys.modules["paperqa.agents.search"].process_file = _process_file
+    again = _rebuild_estimate(pdfs=1)
+
+    code, estimate_files, record = _run_main(
+        module,
+        workspace_tmp_path,
+        monkeypatch,
+        ["a.pdf", "b.pdf"],
+        _rebuild_estimate(pdfs=2),
+        again,
+        lambda **kwargs: _paperqa_starts([("a.pdf", True), ("b.pdf", True)], fail_after=1),
+    )
+
+    assert code == module.rebuild_client.FAILED_EXIT_CODE
+    assert estimate_files.call_args_list[1] == mock.call(module.settings, Path("papers"), ["a.pdf"], local=False)
+    assert record["estimate"] == module.estimate_record(again)
+
+
+def test_print_estimate_returns_the_pdfs_and_the_estimate_for_the_comparison(rebuild_index_module):
+    module = rebuild_index_module
+    module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
+    result = _rebuild_estimate()
+
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result):
+        with mock.patch("builtins.print"):
+            assert module.print_estimate() == (["new.pdf"], result)

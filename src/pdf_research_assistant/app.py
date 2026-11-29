@@ -1162,6 +1162,8 @@ def render_rebuild_result(result: dict | None) -> None:
     # A stopped or failed rebuild still paid for the PDFs it started.
     if result.get("cost"):
         st.markdown(rebuild_client.describe_cost(result["cost"]))
+        if result.get("comparison"):
+            st.markdown(rebuild_client.format_comparison(result["cost"], result["comparison"]))
     else:
         st.caption(REBUILD_COST_MISSING_NOTE)
     if result["lines"]:

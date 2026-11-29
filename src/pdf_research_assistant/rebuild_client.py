@@ -36,6 +36,15 @@ COST_ENV = "PDF_RESEARCH_COST_FILE"
 # Embeddings of the passages, descriptions of images and tables, and reading the citation of a PDF the paper
 # list does not name.
 COST_KINDS = ("embeddings", "enrichment", "citations")
+# How each kind of call is named when the estimate is compared with the usage the responses reported (#172).
+PART_NAMES = {"embeddings": "Embeddings", "citations": "Reading citations", "enrichment": "Describing images and tables"}
+USAGE_FIELDS = ("calls", "prompt_tokens", "completion_tokens")
+COMPARISON_HEADING = "Estimate against the usage reported in each response, for the {count} this rebuild started:"
+NO_ESTIMATE_HEADING = "Usage reported in each response (no estimate to compare it with):"
+BILLED_NOTE = "Billed: not known: OpenAI's responses don't include it"
+PRICE_LIST_NOTE = (
+    "Each reported cost is worked out from LiteLLM's price list, applied to the tokens the responses reported."
+)
 # PaperQA's marker in files.zip for a PDF it could not index (bootstrap.py repeats it for the app).
 FAILED_DOCUMENT_ADD_ID = "ERROR"
 
@@ -68,6 +77,10 @@ def empty_costs() -> dict[str, float]:
     return dict.fromkeys(COST_KINDS, 0.0)
 
 
+def empty_usage() -> dict[str, dict[str, int]]:
+    return {kind: dict.fromkeys(USAGE_FIELDS, 0) for kind in COST_KINDS}
+
+
 def read_cost(path: Path) -> dict[str, float] | None:
     """Return what a rebuild cost by kind of call, or None when it wrote no usable record, as after a crash."""
     try:
@@ -79,12 +92,106 @@ def read_cost(path: Path) -> dict[str, float] | None:
     return {kind: float(costs[kind]) for kind in COST_KINDS}
 
 
+def read_comparison(path: Path) -> dict | None:
+    """Return the usage a rebuild's responses reported, by kind of call, and the estimate for the PDFs it started
+    (None when there was none), or None when the rebuild wrote no usable record of its usage."""
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    usage = record.get("usage") if isinstance(record, dict) else None
+    if not isinstance(usage, dict) or not all(
+        isinstance(usage.get(kind), dict) and all(isinstance(usage[kind].get(field), int) for field in USAGE_FIELDS)
+        for kind in COST_KINDS
+    ):
+        return None
+    estimate = record.get("estimate")
+    return {"usage": usage, "estimate": estimate if isinstance(estimate, dict) else None}
+
+
+def plural(count: int, word: str) -> str:
+    return f"{count:,} {word}" if count == 1 else f"{count:,} {word}s"
+
+
+def describe_difference(estimated: float, reported: float) -> str:
+    """Say how far an estimate is from what was reported, as a share of what was reported."""
+    percent = round((estimated - reported) / reported * 100)
+    if percent > 0:
+        return f"{percent}% over"
+    if percent < 0:
+        return f"{-percent}% under"
+    return "about the same"
+
+
+def describe_estimated_part(part: dict) -> str:
+    if part["tokens"] is None:
+        return "estimated tokens not known"
+    if not part["tokens"]:
+        return "estimated none"
+    cost = "cost not known" if part["cost"] is None else format_cost(part["cost"])
+    return f"estimated {part['tokens']:,} tokens ({cost})"
+
+
+def describe_part(kind: str, estimated: dict | None, usage: dict, cost: float) -> str:
+    """Compare one kind of call: the estimate's tokens and cost, the reported ones, and how far apart they are."""
+    parts = [describe_estimated_part(estimated)] if estimated else []
+    if not usage["calls"]:
+        # Nothing was reported, which is not the same as 0 tokens.
+        parts.append("no usage reported")
+        return f"{PART_NAMES[kind]}: {', '.join(parts)}"
+    tokens = usage["prompt_tokens"] + usage["completion_tokens"]
+    parts.append(f"reported {plural(tokens, 'token')} in {plural(usage['calls'], 'call')} ({format_cost(cost)})")
+    if estimated and estimated["tokens"] is not None and tokens:
+        parts.append(describe_difference(estimated["tokens"], tokens))
+    return f"{PART_NAMES[kind]}: {', '.join(parts)}"
+
+
+def describe_total(costs: dict[str, float], comparison: dict) -> str:
+    estimate = comparison["estimate"]
+    parts = []
+    estimated = None
+    if estimate:
+        known = [estimate[kind]["cost"] for kind in PART_NAMES]
+        estimated = None if None in known else sum(known)
+        parts.append("estimated cost not known" if estimated is None else f"estimated {format_cost(estimated)}")
+    if not any(comparison["usage"][kind]["calls"] for kind in COST_KINDS):
+        parts.append("no usage reported")
+        return f"In all: {', '.join(parts)}"
+    reported = sum(costs.values())
+    parts.append(f"reported {format_cost(reported)}")
+    if estimated is not None and reported:
+        parts.append(describe_difference(estimated, reported))
+    return f"In all: {', '.join(parts)}"
+
+
+def describe_comparison(costs: dict[str, float], comparison: dict) -> list[str]:
+    """Compare the estimate with the usage the responses reported, part by part: a heading, a line for each part
+    and the total, and notes on the billed amount and on where the reported costs come from."""
+    estimate = comparison["estimate"]
+    heading = (
+        COMPARISON_HEADING.format(count=plural(estimate["pdfs"], "PDF")) if estimate else NO_ESTIMATE_HEADING
+    )
+    parts = [
+        describe_part(kind, estimate[kind] if estimate else None, comparison["usage"][kind], costs[kind])
+        for kind in PART_NAMES
+    ]
+    return [heading, *parts, describe_total(costs, comparison), BILLED_NOTE, PRICE_LIST_NOTE]
+
+
+def format_comparison(costs: dict[str, float], comparison: dict) -> str:
+    """Return the comparison as text for the log and the page: the heading, a list of the parts, then the note."""
+    heading, *items, note = describe_comparison(costs, comparison)
+    # The blank line keeps the note out of the last item of the list on the page.
+    return "\n".join([heading, *(f"- {item}" for item in items), "", note])
+
+
 def describe_cost(costs: dict[str, float]) -> str:
-    """Say what a rebuild really cost, in all and for embeddings and enrichment, with citations when they cost anything."""
+    """Say what a rebuild cost by LiteLLM's price list, in all and for embeddings and enrichment, with citations
+    when they cost anything."""
     parts = [f"embeddings {format_cost(costs['embeddings'])}", f"describing images and tables {format_cost(costs['enrichment'])}"]
     if costs["citations"]:
         parts.append(f"reading citations {format_cost(costs['citations'])}")
-    return f"Real cost: {format_cost(sum(costs.values()))} in all: {', '.join(parts)}."
+    return f"Cost worked out from LiteLLM's price list: {format_cost(sum(costs.values()))} in all: {', '.join(parts)}."
 
 
 def get_run() -> dict | None:
@@ -205,6 +312,7 @@ def collect_result() -> dict | None:
         "index_dir": run["index_dir"],
         "index": read_index_state(run["index_dir"]),
         "cost": read_cost(cost_path(run["index_dir"])),
+        "comparison": read_comparison(cost_path(run["index_dir"])),
         # How many PDFs the rebuild set out to index, so a failed one can say how many are left.
         "pdf_count": run["pdf_count"],
     }

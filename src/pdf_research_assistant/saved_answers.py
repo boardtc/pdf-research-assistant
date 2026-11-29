@@ -313,19 +313,76 @@ async def save_empty_list(index) -> None:
     await path.write_bytes(zlib.compress(pickle.dumps({})))
 
 
-async def remove_answer(index_directory, answer_id: str) -> None:
-    """Take one kept answer out of PaperQA's index of answers, with any sharing its stored file.
+def describe_error(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
 
-    Every copy is taken out of the search first, and only then are their stored file and PaperQA's list of
-    kept files changed, so a delete that fails partway still leaves a copy that can be shown. Its pictures
-    go afterwards, unless another answer shows them or another answer cannot be read to tell.
+
+async def save_list(index, remaining: list[str]) -> str | None:
+    """Save PaperQA's list of kept files after a delete; return None, or why it could not be saved.
+
+    A failed save is tried again, as saving an answer is, since Windows now and then fails one for a moment.
+    """
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        try:
+            if remaining:
+                await index.save_index()
+            else:
+                await save_empty_list(index)
+            return None
+        except Exception as exc:
+            release_writer(index)
+            if attempt == SAVE_ATTEMPTS:
+                return describe_error(exc)
+        await asyncio.sleep(RETRY_PAUSE_SECONDS * 2 ** (attempt - 1))
+
+
+async def tidy_up(index_directory, index, locations: list[str], remaining: list[str], pictures: set[str]) -> list[str]:
+    """Remove the files of answers already out of the search; return what could not be removed, and why.
+
+    Each answer's stored file and its entry in PaperQA's list of kept files go, then the pictures only it
+    showed. Nothing searches or shows these any more, so a file another program holds open is only left on
+    disk, and the rest still go.
+    """
+    index_files = await index.index_files
+    problems = []
+
+    async def already_out_of_search(_file_location: str) -> None:
+        """`remove_from_index` deletes from the search again first; another commit is one more chance to fail."""
+
+    index.delete_document = already_out_of_search
+    for location in locations:
+        try:
+            await index.remove_from_index(location)
+        except Exception as exc:
+            index_files.pop(location, None)
+            problems.append(describe_error(exc))
+    problem = await save_list(index, remaining)
+    if problem:
+        problems.append(problem)
+    in_use = await pictures_in_use(index, remaining)
+    if in_use is None:
+        return problems
+    for name in pictures - in_use:
+        try:
+            remove_picture(index_directory, name)
+        except OSError as exc:
+            problems.append(describe_error(exc))
+    return problems
+
+
+async def remove_answer(index_directory, answer_id: str) -> list[str]:
+    """Take one kept answer out of PaperQA's index of answers, with any sharing its stored file; return
+    what of it could not be removed from disk, and why.
+
+    Every copy is taken out of the search first; a failure there raises, and leaves a copy that can be shown.
+    Once they are out, the answer is deleted: no search finds or counts it. Their files are tidied up after.
     """
     index = open_index(index_directory)
     limit_lock_waits(index)
     index_files = await index.index_files
     locations = sharing_locations(index_files, answer_id)
     if not locations:
-        return
+        return []
     remaining = [location for location in index_files if location not in locations]
     try:
         pictures = await read_pictures(index, answer_id)
@@ -334,32 +391,23 @@ async def remove_answer(index_directory, answer_id: str) -> None:
     try:
         for location in locations:
             await index.delete_document(location)
-        for location in locations:
-            await index.remove_from_index(location)
-        if remaining:
-            await index.save_index()
-        else:
-            await save_empty_list(index)
     except Exception:
         release_writer(index)
         raise
-    in_use = await pictures_in_use(index, remaining)
-    if in_use is None:
-        return
-    for name in pictures - in_use:
-        try:
-            remove_picture(index_directory, name)
-        except OSError:
-            pass
+    return await tidy_up(index_directory, index, locations, remaining, pictures)
 
 
-def delete_answer(index_directory, answer_id: str) -> str | None:
-    """Delete one kept answer for good; return None, or why it could not be deleted. It never raises."""
+def delete_answer(index_directory, answer_id: str) -> tuple[str | None, str | None]:
+    """Delete one kept answer for good. It never raises.
+
+    Returns why it could not be deleted, or None; and, for a deleted answer, which of its files were left on
+    disk and why, or None.
+    """
     try:
-        asyncio.run(remove_answer(index_directory, answer_id))
+        problems = asyncio.run(remove_answer(index_directory, answer_id))
     except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"
-    return None
+        return describe_error(exc), None
+    return None, "; ".join(problems) or None
 
 
 def describe_stored(stored: object) -> dict | None:
@@ -388,8 +436,16 @@ def describe_stored(stored: object) -> dict | None:
 
 
 async def find_answers(index_directory, text: str, top_n: int) -> tuple[list, int]:
-    """Return the stored answers that best match the text, best first, and how many answers are kept."""
+    """Return the stored answers that best match the text, best first, and how many answers are kept.
+
+    The index is opened first, so an index that cannot be opened, such as one with a file another program
+    holds open, raises OSError; PaperQA raises ValueError for both that and a search it cannot read.
+    """
     index = open_index(index_directory)
+    try:
+        await index.searcher
+    except ValueError as exc:
+        raise OSError(f"The index of answers could not be opened: {exc}") from exc
     return await index.query(query=text, top_n=top_n), await index.count
 
 

@@ -395,7 +395,7 @@ def test_deleting_an_answer_takes_it_out_of_paperqas_index_and_leaves_the_others
     _save(tmp_path, kept)
     files_before = _stored_files(tmp_path)
 
-    assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
 
     found = saved_answers.search(tmp_path, "light")
     assert [answer["id"] for answer in found["answers"]] == [str(kept.session.id)]
@@ -440,7 +440,7 @@ def test_deleting_the_last_answer_leaves_an_empty_index_that_can_be_searched_and
     response = _response()
     _save(tmp_path, response)
 
-    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
 
     assert saved_answers.search(tmp_path, "sky") == {"text": "sky", "answers": [], "searched": 0}
     assert _stored_files(tmp_path) == []
@@ -453,7 +453,7 @@ def test_deleting_an_answer_kept_by_paperqa_itself_works_too(tmp_path):
     with mock.patch.object(saved_answers, "StoredAnswer", lambda **_data: response):
         _save(tmp_path, response)
 
-    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
 
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
@@ -462,7 +462,7 @@ def test_deleting_an_answer_that_is_no_longer_kept_changes_nothing(tmp_path):
     response = _response()
     _save(tmp_path, response)
 
-    assert saved_answers.delete_answer(tmp_path, "not-a-kept-answer") is None
+    assert saved_answers.delete_answer(tmp_path, "not-a-kept-answer") == (None, None)
 
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1
 
@@ -475,7 +475,7 @@ def test_deleting_one_of_two_answers_with_the_same_text_deletes_both(tmp_path):
     for response in (first, second, other):
         _save(tmp_path, response)
 
-    assert saved_answers.delete_answer(tmp_path, str(second.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(second.session.id)) == (None, None)
 
     found = saved_answers.search(tmp_path, "cannot")
     assert [answer["id"] for answer in found["answers"]] == [str(other.session.id)]
@@ -508,7 +508,7 @@ def test_deleting_an_answer_removes_its_own_pictures_and_keeps_those_another_ans
     _save(tmp_path, gone, _picture_record([{"page": 1, "image": PICTURE_TEXT}, {"page": 2, "image": other_text}]))
     _save(tmp_path, kept, _picture_record([{"page": 2, "image": other_text}]))
 
-    assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
 
     assert _kept_pictures(tmp_path) == [OTHER_PICTURE_NAME]
     assert saved_answers.load_picture(tmp_path, OTHER_PICTURE_NAME) == OTHER_PICTURE
@@ -528,7 +528,7 @@ def test_deleting_an_answer_keeps_every_picture_when_another_answer_cannot_be_re
         return await real_read(self, file_location, keep_filenames)
 
     with mock.patch.object(SearchIndex, "get_saved_object", read):
-        assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) is None
+        assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
 
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
     assert asyncio.run(saved_answers.open_index(tmp_path).count) == 1
@@ -540,7 +540,7 @@ def test_deleting_an_answer_whose_stored_file_is_gone_still_takes_it_out_of_the_
     for path in (saved_answers.answers_folder(tmp_path) / "docs").iterdir():
         path.unlink()
 
-    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
 
     assert asyncio.run(saved_answers.open_index(tmp_path).count) == 0
     # With no record to name them, its pictures are left where they are.
@@ -552,7 +552,7 @@ def test_a_picture_that_cannot_be_removed_is_left_and_the_answer_still_deleted(t
     _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
 
     with mock.patch.object(saved_answers, "remove_picture", side_effect=PermissionError("in use")):
-        assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is None
+        assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, "PermissionError: in use")
 
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
@@ -574,12 +574,141 @@ def test_a_delete_that_fails_says_why_and_leaves_the_answer_in_place(tmp_path):
     denied = ValueError("An IO error occurred: 'Access is denied. (os error 5)'")
 
     with mock.patch.object(saved_answers, "delete_from_search", side_effect=denied):
-        error = saved_answers.delete_answer(tmp_path, str(response.session.id))
+        error, left_behind = saved_answers.delete_answer(tmp_path, str(response.session.id))
 
     assert error == "ValueError: An IO error occurred: 'Access is denied. (os error 5)'"
+    assert left_behind is None
     assert [answer["id"] for answer in saved_answers.search(tmp_path, "sky")["answers"]] == [str(response.session.id)]
     assert _stored_files(tmp_path) == files_before
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
+
+
+def test_an_answer_whose_stored_file_is_held_open_is_still_deleted_and_the_file_reported_left(tmp_path):
+    # Found in the app: Windows refused to delete the stored file while another program held it open, after
+    # the answer had left the search, and the app said the answer was still kept.
+    import anyio
+
+    gone = _response()
+    kept = _response("Other?", "Another answer.")
+    _save(tmp_path, gone)
+    _save(tmp_path, kept)
+    in_use = PermissionError("[WinError 32] The process cannot access the file")
+
+    with mock.patch.object(anyio.Path, "unlink", side_effect=in_use):
+        error, left_behind = saved_answers.delete_answer(tmp_path, str(gone.session.id))
+
+    assert error is None
+    assert left_behind == "PermissionError: [WinError 32] The process cannot access the file"
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 1
+    assert set(asyncio.run(saved_answers.open_index(tmp_path).index_files)) == {str(kept.session.id)}
+
+
+def test_an_answer_out_of_the_search_is_still_deleted_when_paperqa_cannot_finish_removing_it(tmp_path):
+    gone = _response()
+    kept = _response("Other?", "Another answer.")
+    _save(tmp_path, gone)
+    _save(tmp_path, kept)
+    denied = ValueError("An IO error occurred: 'Access is denied. (os error 5)'")
+
+    with mock.patch.object(SearchIndex, "remove_from_index", side_effect=denied):
+        error, left_behind = saved_answers.delete_answer(tmp_path, str(gone.session.id))
+
+    assert (error, left_behind) == (None, "ValueError: An IO error occurred: 'Access is denied. (os error 5)'")
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 1
+    # PaperQA's list of kept files no longer names it, though its stored file is left.
+    assert set(asyncio.run(saved_answers.open_index(tmp_path).index_files)) == {str(kept.session.id)}
+    assert len(_stored_files(tmp_path)) == 2
+
+
+def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_files_cannot_be_saved(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    response = _response()
+    _save(tmp_path, response)
+
+    with mock.patch.object(saved_answers, "save_empty_list", side_effect=OSError("in use")):
+        assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, "OSError: in use")
+
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 0
+
+
+def test_saving_the_list_of_kept_files_after_a_delete_is_tried_again(tmp_path, failing_saves, monkeypatch):
+    # Windows now and then fails a save for a moment (#116); one such failure is not worth reporting.
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    gone = _response()
+    _save(tmp_path, gone)
+    _save(tmp_path, _response("Other?", "Another answer."))
+    real_delete = saved_answers.delete_from_search
+
+    async def delete_then_fail_next_save(index, file_location):
+        await real_delete(index, file_location)
+        failing_saves["left"] = 1
+
+    with mock.patch.object(saved_answers, "delete_from_search", delete_then_fail_next_save):
+        assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
+
+    assert failing_saves["left"] == 0
+    assert str(gone.session.id) not in asyncio.run(saved_answers.open_index(tmp_path).index_files)
+    assert saved_answers.search(tmp_path, "answer")["searched"] == 1
+
+
+def test_a_list_that_keeps_failing_to_save_is_tried_save_attempts_times(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    response = _response()
+    _save(tmp_path, response)
+
+    with mock.patch.object(saved_answers, "save_empty_list", side_effect=OSError("in use")) as save:
+        saved_answers.delete_answer(tmp_path, str(response.session.id))
+
+    assert save.call_count == saved_answers.SAVE_ATTEMPTS
+
+
+def test_tidying_up_does_not_delete_from_the_search_again(tmp_path):
+    # Each delete from the search commits the index, and each commit is one more chance for Windows to fail.
+    first = _response("First?", "I cannot answer.")
+    second = _response("Second?", "I cannot answer.")
+    for response in (first, second):
+        _save(tmp_path, response)
+    real_delete = saved_answers.delete_from_search
+    deleted = []
+
+    async def delete(index, file_location):
+        deleted.append(file_location)
+        await real_delete(index, file_location)
+
+    with mock.patch.object(saved_answers, "delete_from_search", delete):
+        assert saved_answers.delete_answer(tmp_path, str(first.session.id)) == (None, None)
+
+    assert sorted(deleted) == sorted([str(first.session.id), str(second.session.id)])
+    assert saved_answers.search(tmp_path, "cannot")["searched"] == 0
+
+
+def test_every_leftover_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    response = _response()
+    _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
+
+    with mock.patch.object(saved_answers, "save_empty_list", side_effect=OSError("list in use")), mock.patch.object(
+        saved_answers, "remove_picture", side_effect=PermissionError("picture in use")
+    ):
+        result = saved_answers.delete_answer(tmp_path, str(response.session.id))
+
+    assert result == (None, "OSError: list in use; PermissionError: picture in use")
+
+
+class _UnopenableIndex:
+    @property
+    async def searcher(self):
+        raise ValueError("Failed to open file for read: 'IoError { ... being used by another process }'")
+
+
+def test_search_says_the_index_could_not_be_opened_rather_than_that_the_search_was_unreadable(tmp_path):
+    # Found in the app: a locked index file came back as a ValueError, which the app shows as a search
+    # PaperQA could not read, with advice about AND, OR and NOT.
+    with mock.patch.object(saved_answers, "open_index", return_value=_UnopenableIndex()):
+        with pytest.raises(OSError, match="being used by another process"):
+            saved_answers.search(tmp_path, "sky")
 
 
 def test_a_delete_that_fails_while_saving_lets_go_of_the_writer_lock(tmp_path, failing_saves, monkeypatch):
@@ -589,9 +718,9 @@ def test_a_delete_that_fails_while_saving_lets_go_of_the_writer_lock(tmp_path, f
     _save(tmp_path, response)
     failing_saves["left"] = 1
 
-    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is not None
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id))[0] is not None
 
-    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) is None
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
@@ -608,7 +737,7 @@ def test_a_delete_waits_only_a_little_for_a_writer_lock_another_save_holds(tmp_p
 
     asyncio.run(hold())
     try:
-        error = saved_answers.delete_answer(tmp_path, str(response.session.id))
+        error, _left_behind = saved_answers.delete_answer(tmp_path, str(response.session.id))
     finally:
         saved_answers.release_writer(holder)
 

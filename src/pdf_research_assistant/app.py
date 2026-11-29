@@ -295,6 +295,10 @@ ANSWER_DELETE_LABEL = "Delete this answer"
 ANSWER_DELETE_CONFIRM = "Delete for good"
 ANSWER_DELETE_CANCEL = "Keep it"
 ANSWER_DELETE_FAILED_NOTE = "The answer could not be deleted and is still kept:"
+ANSWER_DELETE_LEFT_NOTE = (
+    "Nothing finds or shows it any more, but some of its files were in use by another program and are left "
+    "in the answers folder:"
+)
 ANSWER_NOT_SAVED_NOTE = "This answer could not be kept for searching later:"
 NO_ANSWER_DETAILS_NOTE = (
     "Kept by PaperQA itself rather than this app, so there is no date, passage list or settings list to show."
@@ -593,12 +597,15 @@ def answer_sharing(answer_id: str) -> int | None:
 
 def delete_found_answer(answer: dict, text: str) -> None:
     """Delete one kept answer, then search again, so the results and the count show what is kept now."""
-    error = saved_answers.delete_answer(bootstrap.INDEX_DIR, answer["id"])
+    error, left_behind = saved_answers.delete_answer(bootstrap.INDEX_DIR, answer["id"])
     search_previous_answers(text)
+    deleted = f"Deleted the answer to “{escape_markdown(answer['question'])}”."
     if error:
         notice = ("error", f"{ANSWER_DELETE_FAILED_NOTE} {escape_markdown(error)}")
+    elif left_behind:
+        notice = ("warning", f"{deleted} {ANSWER_DELETE_LEFT_NOTE} {escape_markdown(left_behind)}")
     else:
-        notice = ("success", f"Deleted the answer to “{escape_markdown(answer['question'])}”.")
+        notice = ("success", deleted)
     st.session_state.answer_search_notice = notice
     st.rerun()
 
@@ -644,7 +651,7 @@ def render_search_results(found: dict) -> None:
         notice = st.session_state.pop("answer_search_notice", None)
         if notice:
             kind, message = notice
-            (st.error if kind == "error" else st.success)(message)
+            {"error": st.error, "warning": st.warning}.get(kind, st.success)(message)
         if "error" in found:
             st.error(f"{ANSWER_SEARCH_FAILED_NOTE} {escape_markdown(found['error'])}")
         elif "note" in found:

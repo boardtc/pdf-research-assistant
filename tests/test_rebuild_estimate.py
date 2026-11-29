@@ -1340,7 +1340,10 @@ def test_paperqa_also_finds_a_row_by_the_pdfs_full_path(tmp_path):
     assert rebuild_estimate.citation_pdfs(settings, tmp_path, ["sub/b.pdf", "c.pdf"]) == 1
 
 
-def test_paperqa_finds_a_paper_list_named_from_the_pdf_folder(tmp_path):
+def test_paperqa_finds_a_paper_list_named_from_the_pdf_folder(tmp_path, monkeypatch):
+    # Run from a folder with no manifest.csv: the main checkout has one, and PaperQA would find it first.
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
     _manifest(tmp_path, ["a.pdf"])
     settings = _settings()
     settings.agent.index.paper_directory = str(tmp_path)

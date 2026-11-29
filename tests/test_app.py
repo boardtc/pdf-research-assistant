@@ -216,6 +216,7 @@ def imported_pdf_research_assistant(
     streamlit_module.chat_message = mock.Mock(return_value=_ContextManagerStub())
     streamlit_module.chat_input = mock.Mock(return_value=chat_input_value)
     streamlit_module.markdown = mock.Mock()
+    streamlit_module.html = mock.Mock()
     streamlit_module.spinner = mock.Mock(return_value=_ContextManagerStub())
     streamlit_module.code = mock.Mock()
     streamlit_module.radio = mock.Mock(return_value=search_mode)
@@ -366,6 +367,32 @@ def test_search_mode_defaults_to_query():
 
     assert args[1][0] == "Query"
     assert kwargs["index"] == 0
+
+
+def _question_box_style(module):
+    return [
+        call.args[0] for call in module.st.html.call_args_list if "stChatInputTextArea" in str(call.args[0])
+    ]
+
+
+@pytest.mark.parametrize("search_mode", ["Query", "Exhaustive"])
+def test_question_box_starts_several_lines_tall_and_grows_to_about_half_the_window(search_mode):
+    with imported_pdf_research_assistant(app_state=_empty_state(), search_mode=search_mode) as module:
+        styles = _question_box_style(module)
+        # Left to grow with the text: a fixed pixel height would stop it growing and make it scroll.
+        assert "height" not in module.st.chat_input.call_args.kwargs
+
+    assert len(styles) == 1
+    assert "min-height: 9.5rem !important" in styles[0]
+    assert "max-height: 60vh !important" in styles[0]
+
+
+def test_question_box_keeps_its_size_while_switched_off():
+    state = _empty_state() | {"exhaustive_pending": {"question": "q", "plan": READY_PLAN}}
+
+    with imported_pdf_research_assistant(app_state=state, button_values=[False, False, False]) as module:
+        assert module.st.chat_input.call_args.kwargs["disabled"] is True
+        assert len(_question_box_style(module)) == 1
 
 
 def test_query_mode_never_asks_for_an_exhaustive_plan():

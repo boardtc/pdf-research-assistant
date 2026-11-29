@@ -106,7 +106,14 @@ REBUILD_TIME_NOTE = (
 )
 REBUILD_RUNNING_NOTE = "The index is being rebuilt. Questions and index settings are switched off until it finishes."
 REBUILD_QUESTION_NOTE = "Your question was not sent, because the index is being rebuilt. Ask it again afterwards."
-REBUILD_LOCKED_NOTE = "These cannot be changed while the index is being rebuilt."
+# Streamlit's question box starts one line tall and stops growing at about six lines, too small for a long,
+# multi-part question. This starts it about seven lines tall and lets it grow with the text to about half the
+# window before it scrolls. A fixed pixel height (st.chat_input's height argument) would stop it growing at all.
+QUESTION_BOX_STYLE = (
+    '<style>[data-testid="stChatInputTextArea"] '
+    "{ min-height: 9.5rem !important; max-height: 60vh !important; }</style>"
+)
+REBUILD_LOCKED_NOTE ="These cannot be changed while the index is being rebuilt."
 REBUILD_FINISHED_NOTICE = "The index rebuild has finished. This page shows what the index holds now."
 REBUILD_FAILED_NOTICE = "The index rebuild stopped unexpectedly, so the index may be incomplete."
 REBUILD_STOP_LABEL = "Stop rebuild"
@@ -2294,6 +2301,8 @@ def main() -> None:
 
     if not busy:
         render_estimate(search_mode, one_off)
+    # Style-only HTML takes no room on the page.
+    st.html(QUESTION_BOX_STYLE)
     question = st.chat_input("Ask a question about your PDFs...", disabled=busy)
 
     if exhaustive_run:

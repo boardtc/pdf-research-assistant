@@ -31,8 +31,9 @@ settings = build_settings()
 
 # How many PDFs were left unstarted because the app asked this rebuild to stop.
 stop_state = {"skipped": 0}
-# Whether PaperQA's build of the index ended with an error before every PDF was done.
-run_state = {"failed": False}
+# Whether PaperQA's build of the index ended with an error before every PDF was done, and the PDFs it started, as
+# paths under the PDF folder: those already in the index too, which PaperQA starts and then skips.
+run_state = {"failed": False, "started": []}
 # On Windows tantivy now and then fails to create one of the index's new files with "Access is denied" (#157).
 # A failed write is tried this many times in all, each time with a new writer and a slightly longer pause.
 WRITE_ATTEMPTS = 5
@@ -42,6 +43,7 @@ WRITE_ERROR_MARKERS = ("IoError", "IO error", "writer was killed", "worker threa
 # Set while PaperQA describes a PDF's images and tables, so their calls' cost is counted as enrichment.
 enriching = contextvars.ContextVar("enriching", default=False)
 ESTIMATE_HEADING = "Rough estimate before starting:"
+ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
 
 class _StopRequested(Exception):
@@ -61,14 +63,16 @@ class _StopCheckingSemaphore:
     starts. A PDF past this point is finished and saved as usual.
     """
 
-    def __init__(self, inner):
+    def __init__(self, inner, on_start=lambda: None):
         self._inner = inner
+        self._on_start = on_start
 
     async def __aenter__(self):
         await self._inner.__aenter__()
         if stop_requested():
             await self._inner.__aexit__(None, None, None)
             raise _StopRequested
+        self._on_start()
         return self
 
     async def __aexit__(self, *exc_info):
@@ -79,12 +83,17 @@ def stop_between_pdfs(process_file):
     """Wrap PaperQA's per-PDF step so that no new PDF starts after a stop was asked for.
 
     Nothing is cancelled or killed: PDFs under way finish, and PaperQA's own closing save of the index runs.
+    Each PDF that starts is added to run_state["started"], so the estimate can be compared for those alone.
     """
     signature = inspect.signature(process_file)
 
     async def stoppable_process_file(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
-        bound.arguments["semaphore"] = _StopCheckingSemaphore(bound.arguments["semaphore"])
+        # PaperQA passes the PDF first, as its path under the PDF folder.
+        pdf = Path(str(next(iter(bound.arguments.values())))).as_posix()
+        bound.arguments["semaphore"] = _StopCheckingSemaphore(
+            bound.arguments["semaphore"], lambda: run_state["started"].append(pdf)
+        )
         try:
             return await process_file(*bound.args, **bound.kwargs)
         except _StopRequested:
@@ -240,6 +249,7 @@ async def async_main():
     rebuild_error = None
     stop_state["skipped"] = 0
     run_state["failed"] = False
+    run_state["started"] = []
     paperqa_search = importlib.import_module("paperqa.agents.search")
     original_process_file = paperqa_search.process_file
     original_search_index = paperqa_search.SearchIndex
@@ -294,21 +304,31 @@ def cost_kind(response) -> str:
 
 
 class CostCounter:
-    """Add up the cost PaperQA's model client tracks for each call, by kind of call.
+    """Add up the cost PaperQA's model client tracks for each call, and the tokens each response reported, by kind
+    of call.
 
-    The tracker adds each call's cost to its running total, then calls back with the response, so the cost of
-    the call is what the total has grown by since the last call back.
+    The tracker adds each call's cost to its running total, worked out from LiteLLM's price list, then calls back
+    with the response, so the cost of the call is what the total has grown by since the last call back. It calls
+    back only for a response that reports its usage.
     """
 
     def __init__(self, tracker=GLOBAL_COST_TRACKER):
         self.tracker = tracker
         self.seen = tracker.lifetime_cost_usd
         self.costs = rebuild_client.empty_costs()
+        self.usage = rebuild_client.empty_usage()
 
     async def __call__(self, response) -> None:
         cost = self.tracker.lifetime_cost_usd - self.seen
         self.seen = self.tracker.lifetime_cost_usd
-        self.costs[cost_kind(response)] += cost
+        kind = cost_kind(response)
+        self.costs[kind] += cost
+        usage = self.usage[kind]
+        usage["calls"] += 1
+        # An embedding response reports no reply tokens.
+        reported = getattr(response, "usage", None)
+        usage["prompt_tokens"] += getattr(reported, "prompt_tokens", 0) or 0
+        usage["completion_tokens"] += getattr(reported, "completion_tokens", 0) or 0
 
 
 def mark_enrichment(make_media_enricher):
@@ -329,16 +349,57 @@ def mark_enrichment(make_media_enricher):
     return make
 
 
-def report_costs(costs: dict[str, float]) -> None:
-    """Print what the rebuild cost, and write it where the app asked for it, when it did."""
+def started_files(files: list[str]) -> list[str]:
+    """Return those of the PDFs to index that this rebuild started."""
+    started = set(run_state["started"])
+    return [file for file in files if file in started]
+
+
+def estimate_started(files: list[str], before):
+    """Return the estimate for the PDFs to index that this rebuild started: the one made before it when it started
+    them all, or one worked out again for those alone after a stop or a failure. Makes no paid calls."""
+    chosen = started_files(files)
+    if len(chosen) == len(files):
+        return before
+    try:
+        return rebuild_estimate.estimate_files(settings, PAPER_DIR, chosen, local=bool(local_llm.load_config()))
+    except Exception as error:
+        print(f"{ESTIMATE_AGAIN_FAILED} {error}")
+        return None
+
+
+def estimate_record(result) -> dict | None:
+    """Return an estimate's tokens and cost for each kind of call, as the record the comparison reads.
+
+    When none of the PDFs to index could be read, their tokens are not known, rather than 0.
+    """
+    if result is None:
+        return None
+    known = bool(result.read) or not result.pdfs
+    parts = {
+        "embeddings": (result.embedding_tokens, result.embedding_cost),
+        "citations": (result.citation_tokens, result.citation_cost),
+        "enrichment": (result.enrichment_tokens, result.enrichment_cost),
+    }
+    return {"pdfs": result.pdfs} | {
+        kind: {"tokens": tokens if known else None, "cost": cost} for kind, (tokens, cost) in parts.items()
+    }
+
+
+def report_costs(costs: dict[str, float], usage: dict | None = None, estimate=None) -> None:
+    """Print what the rebuild cost and how it compares with the estimate, and write both where the app asked for
+    them, when it did."""
+    comparison = {"usage": usage or rebuild_client.empty_usage(), "estimate": estimate_record(estimate)}
     print(rebuild_client.describe_cost(costs))
+    print(rebuild_client.format_comparison(costs, comparison))
     cost_file = os.environ.get(rebuild_client.COST_ENV)
     if cost_file:
-        Path(cost_file).write_text(json.dumps(costs), encoding="utf-8")
+        Path(cost_file).write_text(json.dumps(costs | comparison), encoding="utf-8")
 
 
-async def rebuild_counting_costs() -> None:
-    """Rebuild the index and report what it really cost, through LiteLLM's prices, even if it fails part way."""
+async def rebuild_counting_costs(files: list[str] = (), before=None) -> None:
+    """Rebuild the index and report what it cost by LiteLLM's price list, against the estimate made before it for
+    these PDFs, even if it fails part way."""
     counter = CostCounter()
     GLOBAL_COST_TRACKER.add_callback(counter)
     # Off by default; the calls PaperQA makes from here on are counted.
@@ -350,22 +411,24 @@ async def rebuild_counting_costs() -> None:
     finally:
         Settings.make_media_enricher = original_enricher
         GLOBAL_COST_TRACKER._callbacks.remove(counter)
-        report_costs(counter.costs)
+        report_costs(counter.costs, counter.usage, estimate_started(list(files), before))
 
 
-def print_estimate() -> None:
-    """Print the rough cost and time of indexing the PDFs that are not in the index yet. Makes no paid calls."""
+def print_estimate():
+    """Print the rough cost and time of indexing the PDFs that are not in the index yet, and return those PDFs and
+    the estimate. Makes no paid calls."""
     files = get_files_to_index(get_active_index_dir())
     result = rebuild_estimate.estimate_files(settings, PAPER_DIR, files, local=bool(local_llm.load_config()))
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):
         print(f"- {line}")
+    return files, result
 
 
 def main() -> int:
     """Run the async rebuild workflow from console-script entry points, with the estimate before it and the cost after."""
-    print_estimate()
-    asyncio.run(rebuild_counting_costs())
+    files, before = print_estimate()
+    asyncio.run(rebuild_counting_costs(files, before))
     if run_state["failed"]:
         return rebuild_client.FAILED_EXIT_CODE
     return rebuild_client.STOPPED_EXIT_CODE if stop_state["skipped"] else 0

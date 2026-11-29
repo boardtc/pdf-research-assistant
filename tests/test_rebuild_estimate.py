@@ -1508,3 +1508,67 @@ def test_describe_passes_on_the_kept_page_counts():
 
 def test_total_cost_adds_up_the_parts():
     assert _estimate(embedding_cost=0.1, citation_cost=0.2, enrichment_cost=0.3).total_cost == pytest.approx(0.6)
+
+
+# The estimate's tokens for each part, compared after the rebuild with the usage the responses reported (#172).
+
+
+def test_citation_tokens_count_what_is_sent_and_received_for_each_citation_read():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading()], pdfs=4, citation_pdfs=3)
+
+    one_pdf = (
+        rebuild_estimate.citation_input_tokens(1250)
+        + rebuild_estimate.CITATION_OUTPUT_TOKENS
+        + rebuild_estimate.STRUCTURED_CITATION_INPUT_TOKENS
+        + rebuild_estimate.CITATION_OUTPUT_TOKENS
+    )
+    assert result.citation_tokens == 3 * one_pdf
+
+
+def test_citation_tokens_count_one_call_each_without_looking_citations_up():
+    result = rebuild_estimate.estimate_rebuild(_settings(doc_details=False), [_reading()], pdfs=4, citation_pdfs=3)
+
+    assert result.citation_tokens == 3 * (
+        rebuild_estimate.citation_input_tokens(1250) + rebuild_estimate.CITATION_OUTPUT_TOKENS
+    )
+
+
+def test_citation_tokens_are_still_counted_for_a_local_model():
+    # A local model is free, but its responses still report the tokens it was sent.
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading()], pdfs=4, citation_pdfs=3, local=True)
+
+    assert result.citation_cost == 0
+    assert result.citation_tokens > 0
+
+
+def test_no_citations_read_means_no_citation_tokens():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading()], pdfs=4, citation_pdfs=0)
+
+    assert result.citation_tokens == 0
+
+
+def test_enrichment_tokens_count_each_picture_call_sent_and_received():
+    settings = _settings(media=MultimodalOptions.ON_WITH_ENRICHMENT)
+
+    result = rebuild_estimate.estimate_rebuild(settings, [_reading(pages=10)], pdfs=1, citation_pdfs=0)
+
+    per_call = rebuild_estimate.enrichment_input_tokens(settings, 3000, 10) + rebuild_estimate.ENRICHMENT_OUTPUT_TOKENS
+    assert result.enrichment_tokens == round(10 * estimate.PICTURES_PER_PAGE * per_call)
+
+
+def test_no_enrichment_means_no_enrichment_tokens():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading(pages=10)], pdfs=1, citation_pdfs=0)
+
+    assert result.enrichment_tokens == 0
+
+
+def test_nothing_to_index_has_no_citation_or_enrichment_tokens():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [], pdfs=0, citation_pdfs=0)
+
+    assert (result.citation_tokens, result.enrichment_tokens) == (0, 0)
+
+
+def test_pdfs_that_could_not_be_read_have_no_citation_or_enrichment_tokens():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [], pdfs=3, citation_pdfs=3)
+
+    assert (result.citation_tokens, result.enrichment_tokens) == (0, 0)

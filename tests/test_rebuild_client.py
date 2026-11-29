@@ -154,6 +154,7 @@ def test_collect_result_ends_a_finished_rebuild_and_keeps_its_last_log_lines(tmp
         "index_dir": run["index_dir"],
         "index": {"usable": True, "indexed": 0},
         "cost": None,
+        "comparison": None,
         "pdf_count": 3,
     }
     assert rebuild_client.get_run() is None
@@ -360,12 +361,174 @@ def test_empty_costs_start_every_kind_at_zero():
 
 def test_describe_cost_gives_the_total_then_embeddings_and_enrichment():
     assert rebuild_client.describe_cost({"embeddings": 0.0123, "enrichment": 0.5, "citations": 0.0}) == (
-        "Real cost: $0.5123 in all: embeddings $0.0123, describing images and tables $0.5000."
+        "Cost worked out from LiteLLM's price list: $0.5123 in all: embeddings $0.0123, describing images and tables $0.5000."
     )
 
 
 def test_describe_cost_adds_reading_citations_when_it_cost_something():
     assert rebuild_client.describe_cost({"embeddings": 0.001, "enrichment": 0.0, "citations": 0.002}) == (
-        "Real cost: $0.0030 in all: embeddings $0.0010, describing images and tables $0.0000, "
+        "Cost worked out from LiteLLM's price list: $0.0030 in all: embeddings $0.0010, describing images and tables $0.0000, "
         "reading citations $0.0020."
     )
+
+
+# The estimate against the usage the responses reported (#172).
+
+
+def _usage(calls=0, prompt=0, completion=0):
+    return {"calls": calls, "prompt_tokens": prompt, "completion_tokens": completion}
+
+
+def _part(tokens, cost):
+    return {"tokens": tokens, "cost": cost}
+
+
+def _comparison(estimate="default", **usage):
+    if estimate == "default":
+        estimate = {
+            "pdfs": 120,
+            "embeddings": _part(1_580_000, 0.0316),
+            "citations": _part(0, 0.0),
+            "enrichment": _part(0, 0.0),
+        }
+    return {"usage": {kind: usage.get(kind, _usage()) for kind in rebuild_client.COST_KINDS}, "estimate": estimate}
+
+
+COSTS = {"embeddings": 0.0302, "enrichment": 0.0, "citations": 0.0}
+
+
+def test_the_comparison_gives_estimate_and_reported_tokens_and_cost_for_each_part_with_the_difference():
+    comparison = _comparison(embeddings=_usage(120, 1_509_134))
+
+    lines = rebuild_client.describe_comparison(COSTS, comparison)
+
+    assert lines[0] == rebuild_client.COMPARISON_HEADING.format(count="120 PDFs")
+    assert lines[1] == (
+        "Embeddings: estimated 1,580,000 tokens ($0.0316), reported 1,509,134 tokens in 120 calls ($0.0302), 5% over"
+    )
+
+
+def test_a_part_with_no_reported_usage_says_so_and_is_not_shown_as_zero():
+    lines = rebuild_client.describe_comparison(COSTS, _comparison(embeddings=_usage(120, 1_509_134)))
+
+    assert lines[2] == "Reading citations: estimated none, no usage reported"
+    assert lines[3] == "Describing images and tables: estimated none, no usage reported"
+
+
+def test_an_estimate_below_the_reported_usage_is_under():
+    comparison = _comparison(citations=_usage(1, 900, 100))
+    comparison["estimate"]["citations"] = _part(800, 0.0002)
+    costs = COSTS | {"citations": 0.00026}
+
+    line = rebuild_client.describe_comparison(costs, comparison)[2]
+
+    # Prompt and reply tokens together, as the estimate counts them.
+    assert line == "Reading citations: estimated 800 tokens ($0.0002), reported 1,000 tokens in 1 call ($0.0003), 20% under"
+
+
+def test_an_estimate_that_matches_is_about_the_same():
+    comparison = _comparison(embeddings=_usage(2, 1_580_100))
+
+    assert rebuild_client.describe_comparison(COSTS, comparison)[1].endswith(", about the same")
+
+
+def test_reported_usage_with_no_tokens_has_no_difference():
+    comparison = _comparison(embeddings=_usage(1, 0))
+
+    assert rebuild_client.describe_comparison(COSTS, comparison)[1] == (
+        "Embeddings: estimated 1,580,000 tokens ($0.0316), reported 0 tokens in 1 call ($0.0302)"
+    )
+
+
+def test_an_estimate_whose_tokens_or_price_are_not_known_says_so():
+    estimate = {
+        "pdfs": 1,
+        "embeddings": _part(None, None),
+        "citations": _part(500, None),
+        "enrichment": _part(0, 0.0),
+    }
+    comparison = _comparison(estimate, embeddings=_usage(1, 900), citations=_usage(1, 400, 50))
+
+    lines = rebuild_client.describe_comparison(COSTS, comparison)
+
+    assert lines[0] == rebuild_client.COMPARISON_HEADING.format(count="1 PDF")
+    assert lines[1] == "Embeddings: estimated tokens not known, reported 900 tokens in 1 call ($0.0302)"
+    assert lines[2] == "Reading citations: estimated 500 tokens (cost not known), reported 450 tokens in 1 call ($0.0000), 11% over"
+    assert lines[4] == "In all: estimated cost not known, reported $0.0302"
+
+
+def test_the_comparison_gives_the_total_cost_and_says_the_billed_amount_is_not_known():
+    lines = rebuild_client.describe_comparison(COSTS, _comparison(embeddings=_usage(120, 1_509_134)))
+
+    assert lines[4] == "In all: estimated $0.0316, reported $0.0302, 5% over"
+    assert lines[5] == rebuild_client.BILLED_NOTE == "Billed: not known: OpenAI's responses don't include it"
+    assert lines[6] == rebuild_client.PRICE_LIST_NOTE
+    assert "worked out from LiteLLM's price list" in rebuild_client.PRICE_LIST_NOTE
+
+
+def test_the_total_says_so_when_no_usage_was_reported_at_all():
+    lines = rebuild_client.describe_comparison(rebuild_client.empty_costs(), _comparison())
+
+    assert lines[4] == "In all: estimated $0.0316, no usage reported"
+
+
+def test_without_an_estimate_the_comparison_gives_only_the_reported_usage():
+    lines = rebuild_client.describe_comparison(COSTS, _comparison(None, embeddings=_usage(3, 900)))
+
+    assert lines[0] == rebuild_client.NO_ESTIMATE_HEADING
+    assert lines[1] == "Embeddings: reported 900 tokens in 3 calls ($0.0302)"
+    assert lines[2] == "Reading citations: no usage reported"
+    assert lines[4] == "In all: reported $0.0302"
+
+
+def test_format_comparison_puts_each_part_on_a_line_of_its_own():
+    text = rebuild_client.format_comparison(COSTS, _comparison(embeddings=_usage(120, 1_509_134)))
+    lines = rebuild_client.describe_comparison(COSTS, _comparison(embeddings=_usage(120, 1_509_134)))
+
+    assert text.splitlines() == [lines[0], *(f"- {line}" for line in lines[1:-1]), "", lines[-1]]
+
+
+def test_the_cost_is_worked_out_from_litellms_price_list_and_never_called_billed():
+    text = rebuild_client.describe_cost(COSTS)
+
+    assert text.startswith("Cost worked out from LiteLLM's price list:")
+    assert "billed" not in text.lower()
+
+
+def test_read_comparison_reads_the_usage_and_estimate_the_rebuild_wrote(tmp_path):
+    path = tmp_path / "rebuild.cost.json"
+    comparison = _comparison(embeddings=_usage(1, 900))
+    path.write_text(json.dumps(COSTS | comparison), encoding="utf-8")
+
+    assert rebuild_client.read_comparison(path) == comparison
+    # The costs are still read as before.
+    assert rebuild_client.read_cost(path) == COSTS
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "not json",
+        json.dumps(COSTS),
+        json.dumps(COSTS | {"usage": "lots", "estimate": None}),
+        json.dumps(COSTS | {"usage": {"embeddings": _usage()}, "estimate": None}),
+        json.dumps(COSTS | {"usage": {kind: _usage(calls="1") for kind in ("embeddings", "enrichment", "citations")}}),
+    ],
+)
+def test_read_comparison_is_none_for_a_record_without_usable_usage(tmp_path, record):
+    path = tmp_path / "rebuild.cost.json"
+    path.write_text(record, encoding="utf-8")
+
+    assert rebuild_client.read_comparison(path) is None
+
+
+def test_read_comparison_is_none_without_a_cost_file(tmp_path):
+    assert rebuild_client.read_comparison(tmp_path / "missing.json") is None
+
+
+def test_collect_result_reads_the_comparison(tmp_path):
+    run, _ = _start(tmp_path, _process(returncode=0))
+    comparison = _comparison(embeddings=_usage(1, 900))
+    rebuild_client.cost_path(run["index_dir"]).write_text(json.dumps(COSTS | comparison), encoding="utf-8")
+
+    assert rebuild_client.collect_result()["comparison"] == comparison

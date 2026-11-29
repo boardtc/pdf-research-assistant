@@ -133,6 +133,10 @@ class RebuildEstimate:
     citation_calls: int = 2
     # How many of those read had their page count kept from an earlier estimate, and were not opened.
     kept: int = 0
+    # Tokens sent and received in all to read the citations and to describe the pictures, for comparing with the
+    # usage the responses report after the rebuild (#172). The embedding tokens are embedding_tokens.
+    citation_tokens: int = 0
+    enrichment_tokens: int = 0
 
     @property
     def total_cost(self) -> float | None:
@@ -453,6 +457,13 @@ def enrichment_input_tokens(settings: object, characters_per_page: float, pages_
     )
 
 
+def citation_tokens(settings: object, pdfs: int, first_passage_tokens: float) -> int:
+    """Return the tokens sent and received to read these PDFs' citations, a local model's included."""
+    read = citation_input_tokens(first_passage_tokens) + CITATION_OUTPUT_TOKENS
+    structure = STRUCTURED_CITATION_INPUT_TOKENS + CITATION_OUTPUT_TOKENS if settings.parsing.use_doc_details else 0
+    return pdfs * (read + structure)
+
+
 def citation_cost(settings: object, pdfs: int, local: bool, first_passage_tokens: float) -> float | None:
     """Return the cost of reading these PDFs' citations, whose first passages hold this many tokens on average."""
     if not pdfs or local:
@@ -555,14 +566,13 @@ def estimate_rebuild(
 
     pictures = 0.0
     enrichment_cost = 0.0
+    enrichment_tokens = 0.0
     if enrich:
         pictures = pages * estimate.pictures_per_page(settings)
-        per_call = estimate.call_cost(
-            settings.parsing.enrichment_llm,
-            enrichment_input_tokens(settings, characters / pages if pages else 0, pages / pdfs),
-            ENRICHMENT_OUTPUT_TOKENS,
-        )
+        input_tokens = enrichment_input_tokens(settings, characters / pages if pages else 0, pages / pdfs)
+        per_call = estimate.call_cost(settings.parsing.enrichment_llm, input_tokens, ENRICHMENT_OUTPUT_TOKENS)
         enrichment_cost = None if per_call is None else pictures * per_call
+        enrichment_tokens = pictures * (input_tokens + ENRICHMENT_OUTPUT_TOKENS)
         # PaperQA describes a PDF's pictures all at once.
         seconds += pdfs * estimate.call_seconds(ENRICHMENT_OUTPUT_TOKENS)
 
@@ -572,6 +582,8 @@ def estimate_rebuild(
         embedding_tokens=round(embedding_tokens),
         embedding_cost=embedding_cost,
         citation_cost=citation_cost(settings, citation_pdfs, local, first_passage),
+        citation_tokens=citation_tokens(settings, citation_pdfs, first_passage),
+        enrichment_tokens=round(enrichment_tokens),
         pictures=round(pictures),
         enrichment_cost=enrichment_cost,
         # PaperQA indexes this many PDFs side by side.

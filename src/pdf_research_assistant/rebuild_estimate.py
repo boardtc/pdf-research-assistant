@@ -80,6 +80,11 @@ PDF_SECONDS = 4.5
 
 # The file in INDEX_DIR, beside rebuild.log, that keeps each PDF's page count for the next estimate.
 PAGE_COUNTS_NAME = "page_counts.json"
+# Windows locks that file for a moment after it is replaced (by another save, or the virus scanner checking the new
+# file), so reading it and moving a save into place are tried this often, pausing a little longer each time, up to
+# half a second in all (#182).
+SAVE_ATTEMPTS = 5
+SAVE_RETRY_PAUSE_SECONDS = 0.05
 
 NOTHING_TO_INDEX_NOTE = (
     "No PDF needs indexing, so nothing is sent to the embedding model and the rebuild costs nothing"
@@ -229,6 +234,22 @@ def spread_order(paths: list[Path]) -> list[Path]:
     return mixed
 
 
+def while_locked(action: Callable):
+    """Return what `action` returns, trying it again after a short pause while it fails as a locked file does.
+
+    A missing file is not waited for, and the last try's error is raised.
+    """
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        try:
+            return action()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if attempt == SAVE_ATTEMPTS:
+                raise
+            time.sleep(SAVE_RETRY_PAUSE_SECONDS * attempt)
+
+
 class PageCounts:
     """The page count of each PDF an estimate has counted, kept in `INDEX_DIR` for the estimates after it.
 
@@ -303,12 +324,12 @@ class PageCounts:
         if self.file is None:
             return
         try:
-            entries = json.loads(self.file.read_text(encoding="utf-8"))
+            entries = json.loads(while_locked(lambda: self.file.read_text(encoding="utf-8")))
         except FileNotFoundError:
             entries = {}
         except OSError:
-            # Briefly locked on Windows while another estimate moves its save into place: this estimate's counts
-            # are saved with its next one, rather than writing over the others'.
+            # Still locked after the last try: this estimate's counts are saved with its next one, rather than
+            # writing over the others'.
             return
         except ValueError:
             entries = {}
@@ -320,7 +341,7 @@ class PageCounts:
             self.file.parent.mkdir(parents=True, exist_ok=True)
             # Written whole and then moved into place, so an estimate never reads a half-written file.
             partial.write_text(json.dumps(entries, indent=1, sort_keys=True), encoding="utf-8")
-            os.replace(partial, self.file)
+            while_locked(lambda: os.replace(partial, self.file))
         except OSError:
             with contextlib.suppress(OSError):
                 partial.unlink(missing_ok=True)

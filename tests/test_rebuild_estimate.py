@@ -546,7 +546,46 @@ def test_saving_page_counts_writes_over_a_count_only_for_a_pdf_counted_again(tmp
     assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 5
 
 
-def test_saving_page_counts_waits_for_the_next_save_while_the_file_cannot_be_read(monkeypatch, tmp_path):
+@pytest.fixture
+def pauses(monkeypatch):
+    """Record the pauses between tries instead of waiting them out."""
+    taken = []
+    monkeypatch.setattr(rebuild_estimate.time, "sleep", taken.append)
+    return taken
+
+
+def _locked_for(monkeypatch, name: str, tries: int, error: type[OSError] = PermissionError) -> list:
+    """Make the first `tries` reads of the file called `name` fail as Windows does while it is in use."""
+    real_read = Path.read_text
+    calls = []
+
+    def read(path, *args, **kwargs):
+        if Path(path).name == name:
+            calls.append(path)
+            if len(calls) <= tries:
+                raise error("in use")
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    return calls
+
+
+def _refused_for(monkeypatch, tries: int, error: type[OSError] = PermissionError) -> list:
+    """Make the first `tries` moves into place fail as Windows does while the file is in use."""
+    real_replace = os.replace
+    calls = []
+
+    def replace(source, target):
+        calls.append(target)
+        if len(calls) <= tries:
+            raise error("in use")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(rebuild_estimate.os, "replace", replace)
+    return calls
+
+
+def test_saving_page_counts_waits_out_a_file_briefly_locked_for_reading(monkeypatch, tmp_path, pauses):
     file = tmp_path / "counts.json"
     first, second = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
     other = rebuild_estimate.PageCounts.load(file, tmp_path)
@@ -554,25 +593,61 @@ def test_saving_page_counts_waits_for_the_next_save_while_the_file_cannot_be_rea
     other.save()
     counts = rebuild_estimate.PageCounts.load(file, tmp_path)
     counts.put(second, 2)
-    real_read = Path.read_text
+    reads = _locked_for(monkeypatch, file.name, tries=2)
 
-    def locked(path, *args, **kwargs):
-        raise PermissionError("in use")
-
-    monkeypatch.setattr(Path, "read_text", locked)
     counts.save()
-    monkeypatch.setattr(Path, "read_text", real_read)
-    # Nothing was written over the other estimate's count.
-    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(first) == 1
 
+    assert len(reads) == 3
+    assert len(pauses) == 2
+    monkeypatch.undo()
+    kept = rebuild_estimate.PageCounts.load(file, tmp_path)
+    # Saved now, with the other estimate's count kept.
+    assert (kept.get(first), kept.get(second)) == (1, 2)
+
+
+def test_saving_page_counts_gives_up_on_a_file_still_locked_after_the_last_try(monkeypatch, tmp_path, pauses):
+    file = tmp_path / "counts.json"
+    first, second = _pdf(tmp_path, "a.pdf"), _pdf(tmp_path, "b.pdf")
+    other = rebuild_estimate.PageCounts.load(file, tmp_path)
+    other.put(first, 1)
+    other.save()
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(second, 2)
+    reads = _locked_for(monkeypatch, file.name, tries=rebuild_estimate.SAVE_ATTEMPTS)
+
+    counts.save()
+
+    assert len(reads) == rebuild_estimate.SAVE_ATTEMPTS
+    assert len(pauses) == rebuild_estimate.SAVE_ATTEMPTS - 1
+    monkeypatch.undo()
+    # Nothing was written over the other estimate's count, and no part is left behind.
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(first) == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.pdf", "b.pdf", "counts.json"]
+
+    # The count is still saved with this estimate's next save.
     counts.save()
 
     kept = rebuild_estimate.PageCounts.load(file, tmp_path)
     assert (kept.get(first), kept.get(second)) == (1, 2)
 
 
+def test_saving_page_counts_with_no_file_yet_saves_at_once_without_pausing(monkeypatch, tmp_path, pauses):
+    file = tmp_path / "counts.json"
+    pdf = _pdf(tmp_path, "a.pdf")
+    counts = rebuild_estimate.PageCounts.load(file, tmp_path)
+    counts.put(pdf, 3)
+    reads = _locked_for(monkeypatch, file.name, tries=0)
+
+    counts.save()
+
+    assert len(reads) == 1
+    assert pauses == []
+    monkeypatch.undo()
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 3
+
+
 @pytest.mark.parametrize("content", ["not json", "[1, 2]"])
-def test_saving_page_counts_writes_over_a_file_that_is_not_page_counts(tmp_path, content):
+def test_saving_page_counts_writes_over_a_file_that_is_not_page_counts(tmp_path, pauses, content):
     file = tmp_path / "counts.json"
     file.write_text(content, encoding="utf-8")
     pdf = _pdf(tmp_path, "a.pdf")
@@ -582,19 +657,47 @@ def test_saving_page_counts_writes_over_a_file_that_is_not_page_counts(tmp_path,
     counts.save()
 
     assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 4
+    # A file that is not page counts is not waited on, as reading it again would not change it.
+    assert pauses == []
 
 
-def test_page_counts_that_cannot_be_moved_into_place_leave_no_part_written_behind(monkeypatch, tmp_path):
-    def refuse(source, target):
-        raise PermissionError("in use")
+def test_page_counts_briefly_refused_a_move_into_place_are_moved_on_a_later_try(monkeypatch, tmp_path, pauses):
+    file = tmp_path / "counts.json"
+    pdf = _pdf(tmp_path, "a.pdf")
+    moves = _refused_for(monkeypatch, tries=2)
+    counts = rebuild_estimate.PageCounts(file, tmp_path)
+    counts.put(pdf, 1)
 
-    monkeypatch.setattr(rebuild_estimate.os, "replace", refuse)
+    counts.save()
+
+    assert len(moves) == 3
+    assert len(pauses) == 2
+    assert rebuild_estimate.PageCounts.load(file, tmp_path).get(pdf) == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.pdf", "counts.json"]
+
+
+def test_page_counts_that_cannot_be_moved_into_place_leave_no_part_written_behind(monkeypatch, tmp_path, pauses):
+    moves = _refused_for(monkeypatch, tries=rebuild_estimate.SAVE_ATTEMPTS)
     counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
     counts.put(_pdf(tmp_path, "a.pdf"), 1)
 
     counts.save()
 
+    assert len(moves) == rebuild_estimate.SAVE_ATTEMPTS
+    assert len(pauses) == rebuild_estimate.SAVE_ATTEMPTS - 1
     assert [path.name for path in tmp_path.iterdir()] == ["a.pdf"]
+
+
+def test_page_counts_whose_written_part_has_gone_are_not_moved_again(monkeypatch, tmp_path, pauses):
+    # The part is named for this estimate, so once it has gone no later try can find it.
+    moves = _refused_for(monkeypatch, tries=1, error=FileNotFoundError)
+    counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
+    counts.put(_pdf(tmp_path, "a.pdf"), 1)
+
+    counts.save()
+
+    assert len(moves) == 1
+    assert pauses == []
 
 
 def test_page_counts_without_a_file_are_not_saved(tmp_path):
@@ -606,7 +709,7 @@ def test_page_counts_without_a_file_are_not_saved(tmp_path):
     assert [path.name for path in tmp_path.iterdir()] == ["a.pdf"]
 
 
-def test_page_counts_that_cannot_be_saved_never_stop_the_estimate(tmp_path):
+def test_page_counts_that_cannot_be_saved_never_stop_the_estimate(tmp_path, pauses):
     (tmp_path / "counts.json").mkdir()
     counts = rebuild_estimate.PageCounts(tmp_path / "counts.json", tmp_path)
     counts.put(_pdf(tmp_path, "a.pdf"), 1)

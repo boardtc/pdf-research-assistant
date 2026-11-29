@@ -43,6 +43,8 @@ WRITE_RETRY_PAUSE_SECONDS = 0.5
 WRITE_ERROR_MARKERS = ("IoError", "IO error", "writer was killed", "worker thread encountered an error")
 # Set while PaperQA describes a PDF's images and tables, so their calls' cost is counted as enrichment.
 enriching = contextvars.ContextVar("enriching", default=False)
+# The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
+reading_pdf = contextvars.ContextVar("reading_pdf", default=None)
 ESTIMATE_HEADING = "Rough estimate before starting:"
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
@@ -105,19 +107,36 @@ def pdf_under_folder(path) -> str:
         return Path(path).as_posix()
 
 
-def mark_started(aadd):
-    """Wrap PaperQA's reading of a PDF into a Docs, so each PDF it begins reading is added to run_state["started"]
-    and the estimate can be compared for those alone (#178).
+def note_started(pdf: str) -> None:
+    if pdf not in run_state["started"]:
+        run_state["started"].append(pdf)
 
-    PaperQA's process_file reads only a PDF the index does not hold, after its turn at the concurrency limit. A
-    PDF that has just taken its turn can still be cancelled before it reads anything, when another PDF's error
-    ends the build, so the turn itself is not counted.
+
+def mark_started(aadd):
+    """Wrap PaperQA's reading of a PDF into a Docs, so the PDFs this rebuild really started are kept in
+    run_state["started"] and the estimate can be compared for those alone (#178).
+
+    PaperQA's process_file reads only a PDF the index does not hold. A PDF counts once its reading ends, with or
+    without an error of its own. When another PDF's error ends the build, PaperQA cancels the PDF it had just begun
+    reading, usually while that PDF waits for its first answer: it counts only if one of its calls was answered,
+    which CostCounter notes through reading_pdf.
     """
     signature = inspect.signature(aadd)
 
     async def aadd_and_mark(*args, **kwargs):
-        run_state["started"].append(pdf_under_folder(signature.bind(*args, **kwargs).arguments["path"]))
-        return await aadd(*args, **kwargs)
+        pdf = pdf_under_folder(signature.bind(*args, **kwargs).arguments["path"])
+        token = reading_pdf.set(pdf)
+        try:
+            result = await aadd(*args, **kwargs)
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            note_started(pdf)
+            raise
+        finally:
+            reading_pdf.reset(token)
+        note_started(pdf)
+        return result
 
     return aadd_and_mark
 
@@ -352,6 +371,9 @@ class CostCounter:
         reported = getattr(response, "usage", None)
         usage["prompt_tokens"] += getattr(reported, "prompt_tokens", 0) or 0
         usage["completion_tokens"] += getattr(reported, "completion_tokens", 0) or 0
+        # A PDF with an answered call made paid calls, even if it is cancelled before its reading ends.
+        if reading_pdf.get():
+            note_started(reading_pdf.get())
 
 
 def mark_enrichment(make_media_enricher):

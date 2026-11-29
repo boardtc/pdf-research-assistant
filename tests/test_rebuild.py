@@ -1337,6 +1337,58 @@ def test_mark_started_counts_a_pdf_whose_reading_fails(rebuild_index_module):
     assert module.run_state["started"] == ["a.pdf"]
 
 
+def test_mark_started_leaves_out_a_pdf_cancelled_before_any_answer(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+
+    async def aadd(docs, path):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == []
+
+
+def test_mark_started_counts_a_cancelled_pdf_once_one_of_its_calls_was_answered(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    async def aadd(docs, path):
+        await counter(_completion_with_usage(400, 50))
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == ["a.pdf"]
+
+
+def test_mark_started_counts_a_pdf_once_however_many_of_its_calls_are_answered(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    async def aadd(docs, path):
+        await counter(_completion_with_usage(400, 50))
+        await counter(_embedding_with_usage(900))
+
+    asyncio.run(module.mark_started(aadd)("docs", Path("papers").absolute() / "a.pdf"))
+
+    assert module.run_state["started"] == ["a.pdf"]
+
+
+def test_cost_counter_puts_no_pdf_down_as_started_for_a_call_outside_any_reading(rebuild_index_module):
+    module = rebuild_index_module
+    module.run_state["started"] = []
+    counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
+
+    asyncio.run(counter(_embedding_with_usage(900)))
+
+    assert module.run_state["started"] == []
+
+
 def test_a_pdf_turned_away_by_a_stop_is_not_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
     import anyio
 
@@ -1534,22 +1586,24 @@ FAILING_PDFS = {"fails.pdf"}
 
 async def _read_pdf(docs, path, **kwargs):
     """Stand in for PaperQA's Docs.aadd: one embedding call, or an error for a PDF that fails."""
+    import anyio
     from lmi.cost_tracker import GLOBAL_COST_TRACKER
 
     if Path(path).name in FAILING_PDFS:
         raise RuntimeError("Incorrect API key provided")
+    # Waiting for OpenAI's answer, which is where a PDF is cancelled when another PDF's error ends the build.
+    await anyio.sleep(0)
     GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.00002
     await GLOBAL_COST_TRACKER._callbacks[-1](_embedding_with_usage(950))
 
 
 async def _process_file(rel_file_path, semaphore, new, stop=None):
     """Do what PaperQA's process_file does: take a turn, check the index, and read only a new PDF."""
-    import anyio
     from paperqa.docs import Docs
 
     async with semaphore:
-        # PaperQA checks whether the index already holds the PDF, which waits on the index.
-        await anyio.sleep(0)
+        # PaperQA then checks whether the index already holds the PDF, which does not wait once the index's file
+        # list has been read, so the PDF begins reading straight away.
         if new:
             await Docs().aadd(path=Path("papers").absolute() / str(rel_file_path))
         if stop is not None:
@@ -1630,7 +1684,7 @@ def test_a_pdf_cancelled_as_its_turn_comes_after_another_failed_is_not_started(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
     """#178: PaperQA runs every PDF in one task group. When one PDF's error leaves the concurrency limit, the
-    next PDF takes its turn just before the group cancels it, before it reads anything."""
+    next PDF takes its turn and begins reading, and the group cancels it while it waits for its first answer."""
     import anyio
 
     module = rebuild_index_module

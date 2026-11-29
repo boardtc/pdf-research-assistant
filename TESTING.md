@@ -26,7 +26,7 @@ After that, every `git push` from that clone will run:
 python -m pytest
 ```
 
-If the tests fail, Git blocks the push. The full suite takes about two to three minutes on a Windows laptop (1 minute 48 seconds and 2 minutes 54 seconds in two runs of about 1,250 tests), so expect `git push` to sit at "Running test suite before push..." for that long. pytest prints the time on its last line.
+If the tests fail, Git blocks the push. The full suite takes about 14 to 15 minutes on a Windows laptop (13 minutes 51 seconds and 14 minutes 50 seconds in two runs of about 1,890 tests on 29 Nov 2026, with other work running on the machine), so expect `git push` to sit at "Running test suite before push..." for that long. pytest prints the time on its last line.
 
 Important:
 
@@ -63,7 +63,7 @@ python -m pytest
 
 ## Integration tests
 
-`tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
+`tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a PDF in a subfolder takes its citation from the paper list and that pictures are drawn at the app's sharpness, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
 
 These tests are marked `integration` and run with the rest of the suite, including in the pre-push hook and CI. They take a minute or so, mostly loading PaperQA. For a quicker run, skip them:
 
@@ -127,10 +127,11 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_cli.py` | The `pdf-research` command line |
 | `tests/test_bootstrap.py` | `.env` handling, the manifest, the index and building PaperQA settings |
 | `tests/test_pdf_parser.py` | Reading PDFs, the font-encoding fallback and the moved-word fix |
-| `tests/test_query_once.py` | Answering one question, its cost, the rate limiter wait and the missing-answer note |
+| `tests/test_query_once.py` | Answering one question, its cost, the rate limiter wait, the missing-answer note, unquoting made-up quotes and fixing cut-short citation ids |
 | `tests/test_query_client.py` | Starting the next question's process ahead of time and handing it the question |
-| `tests/test_rebuild.py` | The `pdf-research-rebuild` command |
-| `tests/test_rebuild_client.py` | Starting and following a rebuild from the app |
+| `tests/test_rebuild.py` | The `pdf-research-rebuild` command, including the cost estimate it prints first and the usage it reports after |
+| `tests/test_rebuild_client.py` | Starting and following a rebuild from the app, and comparing its estimate with the usage OpenAI reported |
+| `tests/test_rebuild_estimate.py` | The cost and time of a rebuild worked out before it starts: reading a few PDFs in the time allowed, the page counts kept between estimates, and the embedding, citation and picture parts of the cost |
 | `tests/test_exhaustive.py` | Exhaustive search runs |
 | `tests/test_exhaustive_client.py` | Planning, starting and following exhaustive runs |
 | `tests/test_settings_groups.py` | The sidebar settings, their groups and allowed values |
@@ -146,9 +147,13 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_local_llm.py` | Local LLM settings and the local request timeout |
 | `tests/test_index_names.py` | Friendly index names |
 | `tests/test_index_record.py` | The record of the last built index's settings |
-| `tests/test_saved_answers.py` | Keeping and searching previous answers, in a real PaperQA answers index |
+| `tests/test_saved_answers.py` | Keeping, searching and deleting previous answers, in a real PaperQA answers index |
+| `tests/test_paper_list.py` | How PaperQA is given the paper list (`manifest.csv`): rows found by the path PaperQA looks up on Windows and elsewhere, and each row's own citation kept |
+| `tests/test_scope_change.py` | Which PDFs a change to the manifest scope or the subfolder search would add to or remove from the index, and how the app describes that |
+| `tests/test_quote_check.py` | Checking that quoted text in an answer is really in the passages read, and unquoting it when it is not |
 | `tests/test_integration_tiny_pdf.py` | The integration tests above |
 | `tests/test_stuck_test_guard.py` | The time limit on each test, fixtures included |
+| `tests/test_pytest_config.py` | The pytest setup itself: a bare `python -m pytest` collects only `tests`, not copies of the project in worktrees, and the tests use LiteLLM's own price list |
 
 ### Shared setup in `conftest.py`
 
@@ -165,7 +170,7 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 Buttons work in two ways:
 
 - **The click queue.** Buttons without a key prefix listed below take their answers, in the order they are drawn, from the `button_values` list a test passes in. A test that draws more of these buttons than the list holds fails with an `IndexError`, which usually means a new unkeyed button was added to the page.
-- **Clicked by key.** Buttons whose key starts with `rebuild_`, `research_preset_` or `answer_search_` are clicked only when their key is in the test's `clicked_keys`. Buttons whose key starts with `local_llm_`, `open_chunk_`, `answer_settings_` or `index_settings_` are drawn on most pages and always stay unclicked here; their own tests draw just that part of the page with its own fake button.
+- **Clicked by key.** Buttons whose key starts with `rebuild_`, `research_preset_`, `answer_search_` or `scope_` are clicked only when their key is in the test's `clicked_keys`. Buttons whose key starts with `local_llm_`, `open_chunk_`, `answer_settings_` or `index_settings_` are drawn on most pages and always stay unclicked here; their own tests draw just that part of the page with its own fake button.
 
 So a new button should get a key with one of these prefixes, or a new prefix added to the list in `imported_pdf_research_assistant`, rather than taking a place in the click queue that other tests rely on.
 
@@ -176,7 +181,13 @@ The same harness also points `saved_settings.SETTINGS_PATH` and `research_preset
 ### Other notes
 
 - Exhaustive search tests make no real API calls. `tests/test_exhaustive.py` runs PaperQA's real `map_fxn_summary` with a fake summary model, so failure handling goes through the real code. They include a test that every in-scope paper appears in the results, and tests that each failure type is never reported as "no relevant evidence".
-- `tests/test_saved_answers.py` writes to a real PaperQA answers index in a temporary folder. On Windows, saving to that index now and then fails with `Access is denied` while another process seems to hold one of its new files for a moment. The app tries a failed save again a few times, including a save that failed only after its answer was committed, so this should not fail a test. A test in this file that fails on a save with `Access is denied` points to a save path that is not retried, not to bad luck; run the file in a loop to catch it. Before #116 the save that finishes a committed answer had no retry; in 100 runs of `test_a_save_that_fails_after_committing_keeps_the_answer_once` it failed once.
+- `tests/test_saved_answers.py` writes to a real PaperQA answers index in a temporary folder. On Windows, saving to that index now and then fails with `Access is denied` while another process seems to hold one of its new files for a moment. The app tries a failed save again a few times, including a save that failed only after its answer was committed, so this should not fail a test. A test in this file that fails on a save with `Access is denied` points to a save path that is not retried, not to bad luck; run the file in a loop to catch it. Before #116 the save that finishes a committed answer had no retry; in 100 runs of `test_a_save_that_fails_after_committing_keeps_the_answer_once` it failed once. On 29 Nov 2026 a different test, `test_paperqas_own_save_cannot_save_an_empty_list_which_is_why_the_app_saves_it_itself`, failed once in a full run and then passed on its own; see #116.
+- Tests known to fail now and then on Windows:
+  - `tests/test_saved_answers.py` now and then, as above (#116).
+  - `tests/test_rebuild_estimate.py::test_read_sample_counts_the_rest_after_the_text_so_the_next_estimate_has_every_count` used to fail about 1 run in 5, because a page count could be lost while the counts file was briefly locked (#182). Fixed in #184 on 29 Nov 2026.
+  - `tests/test_rate_profiles.py::test_a_request_still_stops_waiting_when_its_time_is_up` used to fail when the machine was busy (#125). It now allows for a slow machine, and no failure has been reported since 26 Nov 2026.
+
+  If a push is blocked by one of these alone, run that test on its own, then push again.
 
 ## Checking exhaustive search quality
 

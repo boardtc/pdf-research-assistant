@@ -63,7 +63,7 @@ python -m pytest
 
 ## Integration tests
 
-`tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a PDF in a subfolder takes its citation from the paper list and that pictures are drawn at the app's sharpness, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
+`tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a PDF in a subfolder takes its citation from the paper list and that pictures are drawn at the app's sharpness, checks that building a second library leaves the first library's index alone, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
 
 These tests are marked `integration` and run with the rest of the suite, including in the pre-push hook and CI. They take a minute or so, mostly loading PaperQA. For a quicker run, skip them:
 
@@ -146,6 +146,8 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_research_presets.py` | Research presets, import and export |
 | `tests/test_local_llm.py` | Local LLM settings and the local request timeout |
 | `tests/test_index_names.py` | Friendly index names |
+| `tests/test_libraries.py` | Libraries in `libraries.json`: the first library from `.env`, adding, removing and switching |
+| `tests/test_libraries_app.py` | Two libraries with hand-written index files in the real Streamlit page: switching, Add library, the rebuild estimate, answer search and a question after switching (integration) |
 | `tests/test_index_record.py` | The record of the last built index's settings |
 | `tests/test_saved_answers.py` | Keeping, searching and deleting previous answers, in a real PaperQA answers index |
 | `tests/test_paper_list.py` | How PaperQA is given the paper list (`manifest.csv`): rows found by the path PaperQA looks up on Windows and elsewhere, and each row's own citation kept |

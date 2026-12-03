@@ -375,3 +375,36 @@ def test_a_preset_picked_after_changing_a_number_still_replaces_it(sidebar):
     assert control(sidebar.number_input, "Passages gathered").value == 20
     assert control(sidebar.selectbox, "Quality preset").value == "High quality"
     assert "evidence_k" not in saved_settings.load()
+
+
+def test_building_one_library_leaves_the_other_librarys_index_alone(monkeypatch):
+    """Each library keeps its own index folder, so a rebuild of the second never touches the first's (#198)."""
+    from pdf_research_assistant import libraries
+
+    with tiny_workspace() as (root, rebuild):
+        for _attempt in range(REBUILD_ATTEMPTS):
+            if "Indexed after run: 1" in asyncio.run(rebuild_once(rebuild)):
+                break
+        first_index = rebuild.get_active_index_dir()
+        first_files = (first_index / "files.zip").read_bytes()
+
+        # A second library whose PDF sits two folders deep, and no paper list.
+        second_papers = root / "module b"
+        (second_papers / "week 1" / "reading").mkdir(parents=True)
+        shutil.copy(FIXTURE_PDF, second_papers / "week 1" / "reading" / PDF_NAME)
+        monkeypatch.setattr(libraries, "LIBRARIES_PATH", root / "libraries.json")
+        first = libraries.first_library(root / "papers", root / "manifest.csv", root / "index")
+        libraries.add("Module B", str(second_papers), "", first, root / "index")
+        forget_project_modules()
+        rebuild = importlib.import_module("pdf_research_assistant.rebuild")
+        rebuild.settings.embedding = "sparse"
+        for _attempt in range(REBUILD_ATTEMPTS):
+            output = asyncio.run(rebuild_once(rebuild))
+            if "Indexed after run: 1" in output:
+                break
+        second_index = rebuild.get_active_index_dir()
+
+        assert second_index.parent == root / "index" / "libraries" / "Module B"
+        files = pickle.loads(zlib.decompress((second_index / "files.zip").read_bytes()))
+        assert list(files) == [str(Path("week 1") / "reading" / PDF_NAME)]
+        assert (first_index / "files.zip").read_bytes() == first_files

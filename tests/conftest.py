@@ -11,6 +11,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = PROJECT_ROOT / "src"
 
+# Keep a developer's own libraries.json out of the tests and the processes they start: with no file there is one
+# library, the PAPER_DIR / MANIFEST_PATH / INDEX_DIR each test sets.
+os.environ["PDF_RESEARCH_LIBRARIES_FILE"] = str(PROJECT_ROOT / "tests" / ".tmp" / "no-libraries.json")
+
 for folder in (SRC_ROOT, PROJECT_ROOT / "tests"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))

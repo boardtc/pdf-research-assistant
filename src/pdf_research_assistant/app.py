@@ -19,6 +19,7 @@ from pdf_research_assistant import (
     grounding_modes,
     index_names,
     index_record,
+    libraries,
     local_llm,
     prompt_hooks,
     quality_presets,
@@ -37,6 +38,19 @@ from pdf_research_assistant.costs import format_cost
 os.environ.setdefault("PQA_INDEX_DONT_CACHE_INDEXES", "true")
 
 QUERY_MODE = "Query"
+LIBRARY_LABEL = "Library"
+LIBRARY_HELP = (
+    "Each library is a PDF folder, with all its subfolders at any depth, and an optional paper list, and has its "
+    "own index. Questions, Rebuild the index and Search previous answers use only the library chosen here."
+)
+LIBRARY_BUSY_NOTE = "Switching library is off while a rebuild or an exhaustive run is going or waiting to start."
+LIBRARY_ADD_TITLE = "Add library"
+LIBRARY_ADD_LABEL = "Add library"
+LIBRARY_REMOVE_LABEL = "Remove library"
+LIBRARY_REMOVE_CONFIRM = (
+    "Remove the library **{name}** from the list? Its PDFs and its index files stay where they are, "
+    "and adding it again with the same name and PDF folder uses its index again."
+)
 EXHAUSTIVE_MODE = "Exhaustive"
 PROGRESS_POLL_SECONDS = 2
 INSTANT_SETTINGS_TITLE = "Applies to your next question"
@@ -280,7 +294,7 @@ ANSWER_SEARCH_TITLE = "Search previous answers"
 ANSWER_SEARCH_NOTE = (
     "Every answer to a question asked in Query mode, here or from the command line, is kept in PaperQA's "
     "index of past answers: the `answers` folder in the index folder. It stays after a restart, and Clear chat "
-    "does not remove it; Delete this answer, under a found answer, does. Answers from every index are searched, and each says which index it came from. "
+    "does not remove it; Delete this answer, under a found answer, does. Answers from every index of this library are searched, and each says which index it came from. "
     "Exhaustive-search reports are kept in their own folder and are not searched here. "
     "Searching makes no API calls and does not change the PDF index or the next question."
 )
@@ -885,12 +899,12 @@ def select_index_status(
             )
         ]
         if not use_manifest_scope:
-            status.append(("info", "No paper list is in use, so all PDFs under PAPER_DIR are in scope."))
+            status.append(("info", "No paper list is in use, so all PDFs in the PDF folder are in scope."))
         return status
     if use_manifest_scope:
         status = [("caption", f"Index available for {indexed_count} manifest PDFs.")]
     else:
-        status = [("caption", f"Index available for {indexed_count} PDFs under PAPER_DIR.")]
+        status = [("caption", f"Index available for {indexed_count} PDFs in the PDF folder.")]
     if unindexed_count:
         status.append(("warning", describe_unindexed(unindexed_count)))
     if out_of_scope_count:
@@ -934,7 +948,7 @@ def describe_active_index(
         "paper_list": (
             f"`{manifest_path.name}` ({manifest_count} PDFs)"
             if use_manifest_scope
-            else "none, so all PDFs under PAPER_DIR are in scope"
+            else "none, so all PDFs in the PDF folder are in scope"
         ),
         "paper_list_path": str(manifest_path) if use_manifest_scope else None,
         "paper_dir": str(paper_dir),
@@ -2073,10 +2087,87 @@ def render_research_presets(slot) -> None:
         render_research_preset_files(presets)
 
 
+def use_chosen_library(library: libraries.Library) -> None:
+    """Point the page at a library that was just switched to, and draw it again for that library.
+
+    The spare query process read the old library when it started, so it is replaced; results found in the old
+    library's kept answers, and its rebuild estimate, are dropped.
+    """
+    bootstrap.use_library(library)
+    query_client.discard()
+    for key in ("answer_search_found", "answer_search_to_delete", REBUILD_ESTIMATE_STATE):
+        st.session_state.pop(key, None)
+    st.rerun()
+
+
+def add_library(name: str, paper_dir: str, paper_list: str, busy: bool) -> None:
+    """Add a library and switch to it, or say why not."""
+    if busy:
+        st.warning(LIBRARY_BUSY_NOTE)
+        return
+    try:
+        library = libraries.add(name, paper_dir, paper_list, bootstrap.FIRST_LIBRARY, bootstrap.ENV_INDEX_DIR)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    use_chosen_library(library)
+
+
+def render_library_remove(name: str, busy: bool) -> None:
+    """Remove the library in use from the list after a confirm step; no PDF or index file is deleted."""
+    if not st.session_state.get("library_remove_pending"):
+        if st.button(LIBRARY_REMOVE_LABEL, key="library_remove", disabled=busy):
+            st.session_state.library_remove_pending = True
+            st.rerun()
+        return
+    st.warning(LIBRARY_REMOVE_CONFIRM.format(name=escape_markdown(name)))
+    if st.button("Remove", key="library_remove_confirm", disabled=busy):
+        st.session_state.library_remove_pending = False
+        use_chosen_library(libraries.remove(name, bootstrap.FIRST_LIBRARY))
+        return
+    if st.button("Cancel", key="library_remove_cancel"):
+        st.session_state.library_remove_pending = False
+        st.rerun()
+
+
+def render_library_picker(busy: bool) -> None:
+    """Show the Library picker, with Add library and Remove library; switching is off while busy."""
+    found, current = libraries.load(bootstrap.FIRST_LIBRARY)
+    names = [library.name for library in found]
+    with st.sidebar:
+        # Keyed by the library in use, so a switch made in another tab shows here too.
+        chosen = st.selectbox(
+            LIBRARY_LABEL, names, index=names.index(current), key=f"library_picker_{current}",
+            help=LIBRARY_HELP, disabled=busy,
+        )
+        if busy:
+            st.caption(LIBRARY_BUSY_NOTE)
+        if chosen != current:
+            if busy:
+                st.warning(LIBRARY_BUSY_NOTE)
+            else:
+                use_chosen_library(libraries.switch(chosen, bootstrap.FIRST_LIBRARY))
+                return
+        if len(names) > 1:
+            render_library_remove(current, busy)
+        with st.expander(LIBRARY_ADD_TITLE):
+            with st.form("library_add_form", clear_on_submit=True):
+                name = st.text_input("Library name", max_chars=libraries.MAX_LENGTH)
+                paper_dir = st.text_input(
+                    "PDF folder", help="The top folder. PDFs in all its subfolders, at any depth, are included."
+                )
+                paper_list = st.text_input("Paper list (optional)", help="A manifest.csv for this library.")
+                submitted = st.form_submit_button(LIBRARY_ADD_LABEL, disabled=busy)
+        if submitted:
+            add_library(name, paper_dir, paper_list, busy)
+
+
 def render_sidebar(
     app_state: dict, settings, index_changes: dict | None = None, busy: bool = False
 ) -> tuple[str, dict]:
-    """Show the sidebar: research presets, then settings in two groups; return the search mode and one-off changes."""
+    """Show the sidebar: the library, research presets, then settings in two groups; return the search mode and
+    one-off changes."""
+    render_library_picker(busy)
     with st.sidebar:
         st.header("Settings")
         presets_slot = st.container()
@@ -2241,6 +2332,8 @@ def main() -> None:
     """Draw the page. Streamlit reruns this file from the top on every interaction."""
     st.title("PDF Research Assistant")
 
+    # Another browser tab may have switched library since this page was drawn.
+    bootstrap.reload_library()
     manifest_count = len(bootstrap.get_allowed_paths())
     settings = bootstrap.build_settings()
     active_index_dir = bootstrap.get_active_index_dir(settings)

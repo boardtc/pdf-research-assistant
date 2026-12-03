@@ -157,6 +157,7 @@ def imported_pdf_research_assistant(
     index_names=None,
     unindexed_files=None,
     out_of_scope_files=None,
+    libraries_path=Path("tests/.tmp/no-libraries-app.json"),
 ):
     streamlit_module = ModuleType("streamlit")
     bootstrap_module = ModuleType("pdf_research_assistant.bootstrap")
@@ -186,7 +187,7 @@ def imported_pdf_research_assistant(
         if str(key or "").startswith("index_settings_"):
             return False
         # The rebuild, research preset and answer search buttons are clicked by key, through clicked_keys.
-        if str(key or "").startswith(("rebuild_", "research_preset_", "answer_search_")):
+        if str(key or "").startswith(("rebuild_", "research_preset_", "answer_search_", "library_")):
             return key in clicked_keys
         return queued_button_values.pop(0)
 
@@ -253,6 +254,16 @@ def imported_pdf_research_assistant(
     bootstrap_module.MANIFEST_PATH = Path(r"D:\papers-list\manifest.csv")
     bootstrap_module.PAPER_DIR = Path(r"D:\papers")
     bootstrap_module.INDEX_DIR = active_index_dir.parent
+    # One library, the .env setup, unless a test adds more to the libraries file it gives.
+    from pdf_research_assistant import libraries
+
+    bootstrap_module.ENV_INDEX_DIR = active_index_dir.parent
+    bootstrap_module.FIRST_LIBRARY = libraries.Library(
+        "papers", bootstrap_module.PAPER_DIR, bootstrap_module.MANIFEST_PATH, active_index_dir.parent
+    )
+    bootstrap_module.LIBRARY = bootstrap_module.FIRST_LIBRARY
+    bootstrap_module.use_library = mock.Mock()
+    bootstrap_module.reload_library = mock.Mock(return_value=bootstrap_module.FIRST_LIBRARY)
 
     with mock.patch.dict(
         sys.modules,
@@ -301,7 +312,9 @@ def imported_pdf_research_assistant(
                     "pdf_research_assistant.query_client",
                     run=mock.Mock(return_value=subprocess_result),
                     prepare=mock.Mock(),
+                    discard=mock.Mock(),
                 ), \
+                mock.patch("pdf_research_assistant.libraries.LIBRARIES_PATH", libraries_path), \
                 mock.patch.multiple(
                     # Read only the index names a test gives, and never save one for real.
                     "pdf_research_assistant.index_names",
@@ -1173,7 +1186,7 @@ def test_import_warns_when_non_manifest_index_is_missing():
         module.st.warning.assert_called_once_with(
             "Index not found. Questions search only the index, so click **Rebuild the index** to build it before asking one. It may take a long time."
         )
-        module.st.info.assert_called_once_with("No paper list is in use, so all PDFs under PAPER_DIR are in scope.")
+        module.st.info.assert_called_once_with("No paper list is in use, so all PDFs in the PDF folder are in scope.")
 
 
 def test_import_shows_manifest_index_caption_when_manifest_index_is_available():
@@ -1211,11 +1224,11 @@ def test_import_shows_the_active_index_folder_and_paper_list_the_query_path_uses
 def test_import_shows_the_new_active_index_after_it_changes():
     with imported_pdf_research_assistant(active_index_dir=Path(r"C:\index\shard-one")) as module:
         module.st.caption.assert_any_call(
-            "Active index: `shard-one` · Paper list: none, so all PDFs under PAPER_DIR are in scope"
+            "Active index: `shard-one` · Paper list: none, so all PDFs in the PDF folder are in scope"
         )
     with imported_pdf_research_assistant(active_index_dir=Path(r"C:\index\shard-two")) as module:
         module.st.caption.assert_any_call(
-            "Active index: `shard-two` · Paper list: none, so all PDFs under PAPER_DIR are in scope"
+            "Active index: `shard-two` · Paper list: none, so all PDFs in the PDF folder are in scope"
         )
 
 
@@ -1337,11 +1350,11 @@ def test_import_question_submission_error_renders_diagnostics_and_still_appends_
                     "Index not found. Questions search only the index, so click **Rebuild the index** to build it "
                     "before asking one. It may take a long time.",
                 ),
-                ("info", "No paper list is in use, so all PDFs under PAPER_DIR are in scope."),
+                ("info", "No paper list is in use, so all PDFs in the PDF folder are in scope."),
             ],
         ),
         (2, 3, 0, [("caption", "Index available for 2 manifest PDFs.")]),
-        (4, 0, 0, [("caption", "Index available for 4 PDFs under PAPER_DIR.")]),
+        (4, 0, 0, [("caption", "Index available for 4 PDFs in the PDF folder.")]),
         (
             2,
             3,
@@ -1360,7 +1373,7 @@ def test_import_question_submission_error_renders_diagnostics_and_still_appends_
             0,
             3,
             [
-                ("caption", "Index available for 4 PDFs under PAPER_DIR."),
+                ("caption", "Index available for 4 PDFs in the PDF folder."),
                 (
                     "warning",
                     "3 PDFs in the PDF folder are not in the index yet, so questions do not search them. "
@@ -1417,7 +1430,7 @@ def test_select_index_status_warns_when_the_index_holds_pdfs_no_longer_in_scope(
 ):
     status = pdf_research_assistant_module.select_index_status(2, 0, 0, out_of_scope_count)
 
-    assert status == [("caption", "Index available for 2 PDFs under PAPER_DIR."), ("warning", expected)]
+    assert status == [("caption", "Index available for 2 PDFs in the PDF folder."), ("warning", expected)]
 
 
 def test_select_index_status_gives_both_warnings_when_pdfs_are_missing_and_out_of_scope(
@@ -1494,7 +1507,7 @@ def test_describe_active_index_says_all_pdfs_are_in_scope_without_a_manifest(pdf
         Path("index") / "pqa_index_abc", Path("manifest.csv"), 0, Path("papers")
     )
 
-    assert details["paper_list"] == "none, so all PDFs under PAPER_DIR are in scope"
+    assert details["paper_list"] == "none, so all PDFs in the PDF folder are in scope"
     assert details["paper_list_path"] is None
 
 
@@ -1580,7 +1593,7 @@ def test_render_active_index_skips_the_paper_list_path_without_a_manifest(pdf_re
 
     draw_active_index(
         module,
-        _active_index_details(paper_list="none, so all PDFs under PAPER_DIR are in scope", paper_list_path=None),
+        _active_index_details(paper_list="none, so all PDFs in the PDF folder are in scope", paper_list_path=None),
     )
 
     assert module.st.markdown.call_args_list == [
@@ -1652,7 +1665,7 @@ def test_page_shows_the_friendly_name_of_the_active_index():
     ) as module:
         module.index_names.load.assert_any_call(Path(r"C:\index"))
         captions = [call.args[0] for call in module.st.caption.call_args_list]
-        assert "Active index: **My library** · Paper list: none, so all PDFs under PAPER_DIR are in scope" in captions
+        assert "Active index: **My library** · Paper list: none, so all PDFs in the PDF folder are in scope" in captions
 
 
 def test_render_failed_files_shows_nothing_when_no_file_failed(pdf_research_assistant_module):
@@ -2232,6 +2245,7 @@ def test_render_sidebar_draws_instant_then_reindex_settings_then_usage_then_rese
         render_reindex_settings=steps.reindex,
         render_scope_settings=steps.scope,
         render_usage=steps.usage,
+        render_library_picker=steps.library,
     ):
         assert module.render_sidebar(app_state, settings, CHUNK_CHANGES, True) == ("Exhaustive", {"evidence_k": 3})
 
@@ -2239,6 +2253,7 @@ def test_render_sidebar_draws_instant_then_reindex_settings_then_usage_then_rese
     # The presets go in a slot kept under the heading, but are drawn last, after every control has saved.
     slot = module.st.container.return_value
     assert steps.mock_calls == [
+        mock.call.library(True),
         mock.call.instant(settings),
         mock.call.reindex(settings, CHUNK_CHANGES, True),
         mock.call.scope(settings),
@@ -2257,6 +2272,8 @@ def test_page_shows_both_settings_groups_with_the_local_llm_panel_in_the_instant
         assert titles == [module.INSTANT_SETTINGS_TITLE, module.REINDEX_SETTINGS_TITLE, module.RESEARCH_PRESETS_TITLE]
         assert panels == [
             "Active index details",
+            # The Library picker comes first in the sidebar.
+            module.LIBRARY_ADD_TITLE,
             module.ONE_OFF_TITLE,
             "Local LLM setup",
             "Library and index settings",
@@ -2976,7 +2993,8 @@ def test_page_draws_the_quality_preset_from_the_settings_it_built_above_the_numb
         call = next(c for c in module.st.selectbox.call_args_list if c.args[0] == "Quality preset")
 
         assert call.args[1][call.kwargs["index"]] == quality_presets.DEFAULT_PRESET
-        assert module.st.selectbox.call_args_list.index(call) == 0
+        # First after the Library picker.
+        assert module.st.selectbox.call_args_list.index(call) == 1
 
 
 # Sidebar control for how long the answer is asked to be.
@@ -4045,7 +4063,7 @@ def test_a_running_first_build_hides_the_missing_index_banner_and_the_settings_w
 
         assert not any("Index not found" in message for message in shown)
         assert module.describe_index_changes(CHUNK_CHANGES) not in shown
-        assert "No paper list is in use, so all PDFs under PAPER_DIR are in scope." not in shown
+        assert "No paper list is in use, so all PDFs in the PDF folder are in scope." not in shown
         assert module.REBUILD_RUNNING_NOTE in shown
 
 
@@ -4062,7 +4080,7 @@ def test_a_running_rebuild_hides_the_counts_it_is_changing(tmp_path):
             for call in method.call_args_list
         ]
 
-        assert "Index available for 2 PDFs under PAPER_DIR." not in shown
+        assert "Index available for 2 PDFs in the PDF folder." not in shown
         assert not any("not in the index yet" in message for message in shown)
         assert not any("no longer in scope" in message for message in shown)
 
@@ -6064,3 +6082,192 @@ def test_a_scope_notice_is_shown_once(pdf_research_assistant_module, tmp_path):
     draw_scope_settings(module, tmp_path)
 
     module.st.success.assert_not_called()
+
+
+# The Library picker at the top of the sidebar (#198).
+
+
+@pytest.fixture
+def two_library_app(tmp_path):
+    from pdf_research_assistant import libraries
+
+    (tmp_path / "course b").mkdir()
+    with imported_pdf_research_assistant(app_state=_empty_state(), libraries_path=tmp_path / "libraries.json") as module:
+        libraries.add("Course B", str(tmp_path / "course b"), "", module.bootstrap.FIRST_LIBRARY, tmp_path / "index")
+        libraries.switch("papers", module.bootstrap.FIRST_LIBRARY)
+        module.st.rerun.reset_mock()
+        yield module
+
+
+def active_library(module):
+    from pdf_research_assistant import libraries
+
+    return libraries.active(module.bootstrap.FIRST_LIBRARY).name
+
+
+def test_main_uses_the_library_in_use_before_building_settings(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    calls = []
+    module.bootstrap.reload_library.side_effect = lambda: calls.append("library")
+    module.bootstrap.build_settings.side_effect = lambda *args: calls.append("settings") or _fake_settings()
+
+    module.main()
+
+    assert calls[:2] == ["library", "settings"]
+
+
+def test_picker_lists_the_libraries_with_the_one_in_use_chosen(two_library_app):
+    module = two_library_app
+
+    module.render_library_picker(busy=False)
+
+    label, options = module.st.selectbox.call_args_list[-1].args[:2]
+    assert (label, options) == (module.LIBRARY_LABEL, ["papers", "Course B"])
+    assert module.st.selectbox.call_args_list[-1].kwargs["index"] == 0
+    assert module.st.selectbox.call_args_list[-1].kwargs["disabled"] is False
+
+
+def test_choosing_another_library_switches_to_it_and_restarts_the_spare_process(two_library_app):
+    module = two_library_app
+    module.st.session_state.answer_search_found = {"answers": []}
+    module.st.session_state[module.REBUILD_ESTIMATE_STATE] = ("old", None)
+    module.st.selectbox.side_effect = None
+    module.st.selectbox.return_value = "Course B"
+
+    module.render_library_picker(busy=False)
+
+    assert active_library(module) == "Course B"
+    assert module.bootstrap.use_library.call_args.args[0].name == "Course B"
+    module.query_client.discard.assert_called_once()
+    assert "answer_search_found" not in module.st.session_state
+    assert module.REBUILD_ESTIMATE_STATE not in module.st.session_state
+    module.st.rerun.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["rebuild", "exhaustive_run", "exhaustive_pending", "rebuild_pending"])
+def test_main_turns_switching_off_while_a_rebuild_or_exhaustive_run_is_going(state, tmp_path):
+    patches = {"get_run": mock.Mock(return_value=_rebuild_run(tmp_path))} if state == "rebuild" else None
+    with imported_pdf_research_assistant(app_state=_empty_state(), rebuild_patches=patches) as module:
+        if state != "rebuild":
+            module.st.session_state[state] = {"question": "q"} if state.startswith("exhaustive") else True
+        with mock.patch.object(module, "render_library_picker") as picker, mock.patch.multiple(
+            module, render_exhaustive_pending=mock.DEFAULT, render_exhaustive_run=mock.DEFAULT,
+            render_rebuild=mock.DEFAULT, render_index_banner=mock.DEFAULT,
+        ):
+            module.main()
+
+    picker.assert_called_once_with(True)
+
+
+def test_switching_is_refused_while_busy_with_a_note(two_library_app):
+    module = two_library_app
+    module.st.selectbox.side_effect = None
+    module.st.selectbox.return_value = "Course B"
+
+    module.render_library_picker(busy=True)
+
+    assert active_library(module) == "papers"
+    module.bootstrap.use_library.assert_not_called()
+    module.query_client.discard.assert_not_called()
+    assert module.st.selectbox.call_args.kwargs["disabled"] is True
+    module.st.caption.assert_any_call(module.LIBRARY_BUSY_NOTE)
+    module.st.warning.assert_called_once_with(module.LIBRARY_BUSY_NOTE)
+
+
+def test_add_library_saves_it_and_switches_to_it(two_library_app, tmp_path):
+    module = two_library_app
+    (tmp_path / "course c" / "week 1").mkdir(parents=True)
+
+    module.add_library("Course C", str(tmp_path / "course c"), "", busy=False)
+
+    assert active_library(module) == "Course C"
+    assert module.bootstrap.use_library.call_args.args[0].index_dir == module.bootstrap.ENV_INDEX_DIR / "libraries" / "Course C"
+    module.query_client.discard.assert_called_once()
+    module.st.rerun.assert_called_once()
+
+
+def test_add_library_explains_a_refused_name_or_folder(two_library_app, tmp_path):
+    module = two_library_app
+
+    module.add_library("course b", str(tmp_path), "", busy=False)
+    module.add_library("Course D", str(tmp_path / "nowhere"), "", busy=False)
+
+    assert [call.args[0] for call in module.st.error.call_args_list] == [
+        "There is already a library called “course b”.",
+        f"The PDF folder “{tmp_path / 'nowhere'}” doesn't exist.",
+    ]
+    assert active_library(module) == "papers"
+    module.st.rerun.assert_not_called()
+
+
+def test_add_library_is_refused_while_busy(two_library_app, tmp_path):
+    module = two_library_app
+
+    module.add_library("Course C", str(tmp_path), "", busy=True)
+
+    module.st.warning.assert_called_once_with(module.LIBRARY_BUSY_NOTE)
+    assert active_library(module) == "papers"
+
+
+def test_the_add_form_sends_what_was_typed(two_library_app):
+    module = two_library_app
+    module.st.form_submit_button.side_effect = lambda label, **_kwargs: label == module.LIBRARY_ADD_LABEL
+    with mock.patch.object(module, "add_library") as add:
+        module.render_library_picker(busy=False)
+
+    add.assert_called_once_with("", "", "", False)
+
+
+def test_remove_library_asks_first(two_library_app):
+    module = two_library_app
+
+    with imported_clicks(module, {"library_remove"}):
+        module.render_library_picker(busy=False)
+
+    assert module.st.session_state.library_remove_pending is True
+    assert active_library(module) == "papers"
+    module.st.rerun.assert_called_once()
+
+
+def test_confirmed_remove_takes_the_library_off_the_list_only(two_library_app, tmp_path):
+    from pdf_research_assistant import libraries
+
+    module = two_library_app
+    libraries.switch("Course B", module.bootstrap.FIRST_LIBRARY)
+    (tmp_path / "course b" / "b.pdf").write_bytes(b"%PDF")
+    module.st.session_state.library_remove_pending = True
+
+    with imported_clicks(module, {"library_remove_confirm"}):
+        module.render_library_picker(busy=False)
+
+    assert libraries.load(module.bootstrap.FIRST_LIBRARY)[0] == [module.bootstrap.FIRST_LIBRARY]
+    assert (tmp_path / "course b" / "b.pdf").exists()
+    assert module.bootstrap.use_library.call_args.args[0].name == "papers"
+    module.query_client.discard.assert_called_once()
+    assert module.st.session_state.library_remove_pending is False
+
+
+def test_cancelled_remove_keeps_the_library(two_library_app):
+    module = two_library_app
+    module.st.session_state.library_remove_pending = True
+
+    with imported_clicks(module, {"library_remove_cancel"}):
+        module.render_library_picker(busy=False)
+
+    assert module.st.session_state.library_remove_pending is False
+    assert len(module.libraries.load(module.bootstrap.FIRST_LIBRARY)[0]) == 2
+
+
+def test_the_last_library_has_no_remove_button(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    module.render_library_picker(busy=False)
+
+    assert "library_remove" not in [call.kwargs.get("key") for call in module.st.button.call_args_list]
+
+
+@contextmanager
+def imported_clicks(module, keys):
+    """Click the library buttons with these keys while drawing the picker."""
+    with mock.patch.object(module.st, "button", side_effect=lambda _label, key=None, **_kwargs: key in keys):
+        yield

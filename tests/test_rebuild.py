@@ -9,7 +9,7 @@ import time
 import uuid
 import zlib
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -54,6 +54,11 @@ def rebuild_index_module():
     bootstrap_module.get_files_to_index = mock.Mock(return_value=[])
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
     bootstrap_module.PAPER_DIR = Path("papers")
+    from pdf_research_assistant import libraries
+
+    bootstrap_module.FIRST_LIBRARY = libraries.Library("papers", Path("papers"), None, Path("index-root"))
+    bootstrap_module.LIBRARY = bootstrap_module.FIRST_LIBRARY
+    bootstrap_module.use_library = mock.Mock(name="use_library")
 
     search_module.get_directory_index = mock.AsyncMock(name="get_directory_index")
     search_module.process_file = mock.AsyncMock(name="process_file")
@@ -1718,3 +1723,60 @@ def test_print_estimate_returns_the_pdfs_and_the_estimate_for_the_comparison(reb
     with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result):
         with mock.patch("builtins.print"):
             assert module.print_estimate() == (["new.pdf"], result)
+
+
+@pytest.fixture
+def rebuild_with_libraries(rebuild_index_module, workspace_tmp_path):
+    """Two libraries: papers (from the environment, last chosen in the app) and Course B."""
+    libraries = rebuild_index_module.libraries
+    (workspace_tmp_path / "Course B").mkdir()
+    first = rebuild_index_module.FIRST_LIBRARY
+    with mock.patch.object(libraries, "LIBRARIES_PATH", workspace_tmp_path / "libraries.json"):
+        course_b = libraries.add("Course B", str(workspace_tmp_path / "Course B"), "", first, workspace_tmp_path / "index")
+        libraries.switch("papers", first)
+        with mock.patch.object(rebuild_index_module.asyncio, "run") as asyncio_run, \
+                mock.patch.object(rebuild_index_module, "print_estimate", return_value=([], None)):
+            yield SimpleNamespace(module=rebuild_index_module, course_b=course_b, asyncio_run=asyncio_run)
+
+
+def _rebuild(fake, argv):
+    with mock.patch("builtins.print") as print_mock:
+        exit_code = fake.module.main(argv)
+    for call in fake.asyncio_run.call_args_list:
+        call.args[0].close()
+    return exit_code, [str(call.args[0]) for call in print_mock.call_args_list]
+
+
+def test_rebuild_library_flag_rebuilds_that_librarys_index_and_says_so_first(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    course_b_settings = mock.Mock(name="course b settings")
+    fake.module.build_settings.return_value = course_b_settings
+
+    exit_code, printed = _rebuild(fake, ["--library", "course b"])
+
+    assert exit_code == 0
+    assert printed[0] == "Library: Course B"
+    fake.module.use_library.assert_called_once_with(fake.course_b)
+    assert fake.module.settings is course_b_settings
+    assert fake.module.PAPER_DIR == fake.course_b.paper_dir
+    fake.asyncio_run.assert_called_once()
+
+
+def test_rebuild_without_the_flag_uses_the_library_last_chosen_in_the_app(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+
+    exit_code, printed = _rebuild(fake, [])
+
+    assert exit_code == 0
+    assert printed[0] == "Library: papers"
+    fake.module.use_library.assert_not_called()
+
+
+def test_rebuild_unknown_library_lists_the_libraries_and_exits_with_an_error(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+
+    exit_code, printed = _rebuild(fake, ["--library", "Course C"])
+
+    assert exit_code == 2
+    assert printed == ["There is no library called “Course C”.", "Libraries:\n- papers (last chosen in the app)\n- Course B"]
+    fake.asyncio_run.assert_not_called()

@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ def query_papers_module():
     sys.modules.pop("pdf_research_assistant.cli", None)
     module = importlib.import_module("pdf_research_assistant.cli")
     # Never start a real query process; the tests that check the spare process look at this mock.
-    with mock.patch.object(module.query_client, "prepare"):
+    # The library tests below choose a library; these tests skip that step.
+    with mock.patch.object(module.query_client, "prepare"), mock.patch.object(module, "choose_library", return_value=None):
         yield module
     sys.modules.pop("pdf_research_assistant.cli", None)
 
@@ -436,3 +438,86 @@ def test_exhaustive_mode_starts_no_spare_query_process(query_papers_module):
         module.main()
 
     prepare.assert_not_called()
+
+
+@pytest.fixture
+def cli_with_libraries(tmp_path):
+    """The CLI with two libraries, Course A (from the environment, last chosen in the app) and Course B."""
+    import dotenv
+
+    from pdf_research_assistant import libraries
+
+    first = tmp_path / "Course A"
+    first.mkdir()
+    (tmp_path / "Course B").mkdir()
+    env = {"PAPER_DIR": str(first), "INDEX_DIR": str(tmp_path / "index"), "MANIFEST_PATH": str(tmp_path / "list.csv")}
+    with mock.patch.dict("os.environ", env), mock.patch.object(dotenv, "load_dotenv"), \
+            mock.patch.object(libraries, "LIBRARIES_PATH", tmp_path / "libraries.json"):
+        os.environ.pop(libraries.CHOSEN_ENV, None)
+        first_library = libraries.from_env()
+        libraries.add("Course B", str(tmp_path / "Course B"), "", first_library, tmp_path / "index")
+        libraries.switch("Course A", first_library)
+        sys.modules.pop("pdf_research_assistant.cli", None)
+        module = importlib.import_module("pdf_research_assistant.cli")
+        with mock.patch.object(module.query_client, "prepare") as prepare:
+            yield SimpleNamespace(module=module, prepare=prepare, libraries=libraries)
+        sys.modules.pop("pdf_research_assistant.cli", None)
+
+
+def _run_cli(cli, argv, inputs=("quit",)):
+    with mock.patch.object(sys, "argv", ["pdf-research", *argv]), \
+            mock.patch("builtins.input", side_effect=list(inputs)), \
+            mock.patch("builtins.print") as print_mock:
+        exit_code = cli.module.main()
+    return exit_code, [str(call.args[0]) if call.args else "" for call in print_mock.call_args_list]
+
+
+def test_library_flag_makes_questions_use_that_library_and_says_so_first(cli_with_libraries):
+    exit_code, printed = _run_cli(cli_with_libraries, ["--library", "course b"])
+
+    assert exit_code == 0
+    assert printed[0] == "Library: Course B"
+    # The query processes started from here read the library from this variable, not from libraries.json.
+    assert os.environ[cli_with_libraries.libraries.CHOSEN_ENV] == "Course B"
+    cli_with_libraries.prepare.assert_called_once()
+    assert cli_with_libraries.libraries.load(cli_with_libraries.libraries.from_env())[1] == "Course A"
+
+
+def test_library_flag_makes_an_exhaustive_plan_use_that_library(cli_with_libraries):
+    chosen = []
+    client = cli_with_libraries.module.exhaustive_client
+
+    def plan(question):
+        chosen.append(os.environ.get(cli_with_libraries.libraries.CHOSEN_ENV))
+        raise RuntimeError("stop here")
+
+    with mock.patch.object(client, "request_plan", side_effect=plan):
+        exit_code, printed = _run_cli(cli_with_libraries, ["--exhaustive", "--library", "Course B"], ["q", "quit"])
+
+    assert exit_code == 0
+    assert printed[0] == "Library: Course B"
+    assert chosen == ["Course B"]
+
+
+def test_without_the_flag_the_library_last_chosen_in_the_app_is_used(cli_with_libraries):
+    exit_code, printed = _run_cli(cli_with_libraries, [])
+
+    assert exit_code == 0
+    assert printed[0] == "Library: Course A"
+    assert cli_with_libraries.libraries.CHOSEN_ENV not in os.environ
+
+
+def test_an_unknown_library_lists_the_libraries_and_exits_with_an_error(cli_with_libraries):
+    exit_code, printed = _run_cli(cli_with_libraries, ["--library", "Course C"])
+
+    assert exit_code == 2
+    assert printed == ["There is no library called “Course C”.", "Libraries:\n- Course A (last chosen in the app)\n- Course B"]
+    cli_with_libraries.prepare.assert_not_called()
+
+
+def test_list_libraries_prints_the_list_and_asks_nothing(cli_with_libraries):
+    exit_code, printed = _run_cli(cli_with_libraries, ["--list-libraries"], inputs=())
+
+    assert exit_code == 0
+    assert printed == ["Libraries:\n- Course A (last chosen in the app)\n- Course B"]
+    cli_with_libraries.prepare.assert_not_called()

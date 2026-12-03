@@ -6,7 +6,8 @@ using the index already under `INDEX_DIR`. Every other library keeps its index i
 so building one library never adds PDFs to or removes them from another's index.
 
 The query, rebuild and exhaustive processes read the library in use from the file when they start, so the app
-writes it before restarting them. This module must stay free of PaperQA imports.
+writes it before restarting them. `pdf-research --library` names its library in `PDF_RESEARCH_LIBRARY` instead,
+which those processes read first. This module must stay free of PaperQA imports.
 """
 
 import json
@@ -18,6 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # The tests point this somewhere else, so a developer's own libraries never leak in.
 LIBRARIES_ENV = "PDF_RESEARCH_LIBRARIES_FILE"
 LIBRARIES_PATH = Path(os.getenv(LIBRARIES_ENV) or PROJECT_ROOT / "libraries.json")
+# `pdf-research --library` sets this for the processes it starts, so they use that library without changing the
+# one saved for the app (#199).
+CHOSEN_ENV = "PDF_RESEARCH_LIBRARY"
 LIBRARIES_FOLDER = "libraries"
 # Characters Windows does not allow in a folder name, since each library's name is its index folder's name.
 NOT_ALLOWED = set('<>:"/\\|?*')
@@ -35,6 +39,21 @@ class Library:
 def first_library(paper_dir: Path, manifest_path: Path | None, index_dir: Path) -> Library:
     """The setup in `.env` as a library, named after its PDF folder, using the index already under `INDEX_DIR`."""
     return Library(Path(paper_dir).name or "Library", Path(paper_dir), manifest_path, Path(index_dir))
+
+
+def from_env() -> Library:
+    """The first library, read from `.env` the way bootstrap reads it, for the command line, which names its library
+    before loading PaperQA."""
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    if not os.getenv("PAPER_DIR"):
+        raise RuntimeError("PAPER_DIR is not set. Configure it in .env or your environment before running the app.")
+    return first_library(
+        Path(os.environ["PAPER_DIR"]).expanduser(),
+        Path(os.getenv("MANIFEST_PATH") or PROJECT_ROOT / "manifest.csv").expanduser(),
+        Path(os.getenv("INDEX_DIR") or PROJECT_ROOT / "index").expanduser(),
+    )
 
 
 def _to_json(library: Library) -> dict:
@@ -74,9 +93,19 @@ def _save(libraries: list[Library], active: str, path: Path | None) -> None:
 
 
 def active(first: Library, path: Path | None = None) -> Library:
-    """Return the library in use."""
+    """Return the library in use: the one the command line named, if it did, or else the one saved for the app."""
+    if os.getenv(CHOSEN_ENV):
+        return find(os.environ[CHOSEN_ENV], first, path)
     libraries, name = load(first, path)
     return next(library for library in libraries if library.name == name)
+
+
+def describe(first: Library, path: Path | None = None) -> list[str]:
+    """List the libraries for the command line, marking the one last chosen in the app."""
+    libraries, name = load(first, path)
+    return ["Libraries:"] + [
+        f"- {library.name}" + (" (last chosen in the app)" if library.name == name else "") for library in libraries
+    ]
 
 
 def find(name: str, first: Library, path: Path | None = None) -> Library:

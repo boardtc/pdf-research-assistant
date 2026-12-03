@@ -1027,3 +1027,22 @@ def test_reload_library_takes_up_a_switch_saved_by_another_process(bootstrap_mod
 
     assert bootstrap_module.reload_library() == library
     assert bootstrap_module.PAPER_DIR == library.paper_dir
+
+
+def test_from_env_gives_the_same_first_library_as_bootstrap(bootstrap_module):
+    assert bootstrap_module.libraries.from_env() == bootstrap_module.FIRST_LIBRARY
+
+
+def test_importing_uses_the_library_the_command_line_named_without_changing_the_saved_one(
+    bootstrap_module, workspace_tmp_path
+):
+    library = _second_library(bootstrap_module, workspace_tmp_path)
+    bootstrap_module.libraries.switch("papers", bootstrap_module.FIRST_LIBRARY)
+    sys.modules.pop("pdf_research_assistant.bootstrap", None)
+
+    with mock.patch.dict(os.environ, {bootstrap_module.libraries.CHOSEN_ENV: "Module B"}):
+        module = importlib.import_module("pdf_research_assistant.bootstrap")
+
+    assert module.LIBRARY == library
+    assert module.INDEX_DIR == workspace_tmp_path / "index" / "libraries" / "Module B"
+    assert module.libraries.load(module.FIRST_LIBRARY)[1] == "papers"

@@ -7,3 +7,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    ignore:
+      # paper-qa 2026.3.18 calls LiteLLMModel.get_router, which fhlmi 0.47 removed (#174, #176).
+      - dependency-name: "fhlmi"
+        versions: [">=0.47"]

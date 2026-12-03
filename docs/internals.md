@@ -82,6 +82,7 @@ By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the reposit
 | `INDEX_DIR` | Optional override for where the local PaperQA index is stored | `<repo-root>/index` |
 | `MANIFEST_PATH` | Optional CSV manifest of allowed PDFs | `<repo-root>/manifest.csv` |
 | `PDF_RESEARCH_LIBRARIES_FILE` | Where `libraries.json` is kept; the tests point it elsewhere | `<repo-root>/libraries.json` |
+| `PDF_RESEARCH_LIBRARY` | The library the query and exhaustive processes use instead of the one in `libraries.json`; `pdf-research --library` sets it for the processes it starts | unset |
 | `PDF_RESEARCH_ASSISTANT_SYNC_DIR` | Optional destination folder for post-push copies of `.env`, `manifest.csv`, and your private `windows-helper-commands.md` notes | unset |
 
 See `.env.example` for the expected keys. Leave `INDEX_DIR` and `MANIFEST_PATH` unset to use the repo-root defaults.

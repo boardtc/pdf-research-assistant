@@ -141,3 +141,56 @@ def test_another_library_on_the_first_librarys_folder_gets_its_own_index(setup):
     other = libraries.add("Subset", str(setup["first"].paper_dir), "", setup["first"], setup["index"], setup["file"])
 
     assert other.index_dir == setup["index"] / "libraries" / "Subset"
+
+
+def test_active_uses_the_library_the_command_line_named_over_the_one_saved(setup, monkeypatch):
+    _add(setup, "Course B")
+    libraries.switch("Course A", setup["first"], setup["file"])
+    monkeypatch.setenv(libraries.CHOSEN_ENV, "course b")
+
+    assert libraries.active(setup["first"], setup["file"]).name == "Course B"
+    assert libraries.load(setup["first"], setup["file"])[1] == "Course A"
+
+
+def test_describe_lists_the_libraries_and_marks_the_one_last_chosen_in_the_app(setup):
+    _add(setup, "Course B")
+
+    assert libraries.describe(setup["first"], setup["file"]) == [
+        "Libraries:",
+        "- Course A",
+        "- Course B (last chosen in the app)",
+    ]
+
+
+@pytest.fixture
+def env_setup(tmp_path, monkeypatch):
+    import dotenv
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
+    for name in ("PAPER_DIR", "INDEX_DIR", "MANIFEST_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
+
+
+def test_from_env_reads_the_env_setup(env_setup, monkeypatch):
+    monkeypatch.setenv("PAPER_DIR", str(env_setup / "Course A"))
+    monkeypatch.setenv("INDEX_DIR", str(env_setup / "index"))
+    monkeypatch.setenv("MANIFEST_PATH", str(env_setup / "list.csv"))
+
+    assert libraries.from_env() == libraries.Library(
+        "Course A", env_setup / "Course A", env_setup / "list.csv", env_setup / "index"
+    )
+
+
+def test_from_env_uses_the_project_folder_for_an_unset_index_and_paper_list(env_setup, monkeypatch):
+    monkeypatch.setenv("PAPER_DIR", str(env_setup / "Course A"))
+
+    library = libraries.from_env()
+
+    assert library.index_dir == libraries.PROJECT_ROOT / "index"
+    assert library.paper_list == libraries.PROJECT_ROOT / "manifest.csv"
+
+
+def test_from_env_says_when_paper_dir_is_not_set(env_setup):
+    with pytest.raises(RuntimeError, match="PAPER_DIR is not set"):
+        libraries.from_env()

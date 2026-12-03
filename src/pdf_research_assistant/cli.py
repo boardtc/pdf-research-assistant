@@ -1,8 +1,10 @@
+import argparse
 import json
+import os
 import sys
 import time
 
-from pdf_research_assistant import exhaustive_client, query_client
+from pdf_research_assistant import exhaustive_client, libraries, query_client
 from pdf_research_assistant.costs import format_cost
 
 PROGRESS_POLL_SECONDS = 2
@@ -45,9 +47,43 @@ def run_exhaustive_question(question: str) -> None:
         print(line)
 
 
+def read_arguments(argv: list[str]) -> argparse.Namespace:
+    # Arguments it doesn't know are ignored, as before --library existed.
+    parser = argparse.ArgumentParser(prog="pdf-research", allow_abbrev=False)
+    parser.add_argument("--exhaustive", action="store_true")
+    parser.add_argument("--library")
+    parser.add_argument("--list-libraries", action="store_true")
+    return parser.parse_known_args(argv)[0]
+
+
+def choose_library(args: argparse.Namespace) -> int | None:
+    """Say which library this run uses, and name it for the query and exhaustive processes when --library gave one.
+
+    Returns an exit code when the run stops here: after --list-libraries, or for a library that doesn't exist.
+    """
+    first = libraries.from_env()
+    if args.list_libraries:
+        print("\n".join(libraries.describe(first)))
+        return 0
+    try:
+        library = libraries.find(args.library, first) if args.library else libraries.active(first)
+    except ValueError as exc:
+        print(exc)
+        print("\n".join(libraries.describe(first)))
+        return 2
+    if args.library:
+        os.environ[libraries.CHOSEN_ENV] = library.name
+    print(f"Library: {library.name}")
+    return None
+
+
 def main() -> int:
     """Run the interactive CLI loop that forwards questions to the one-shot query helper."""
-    exhaustive_mode = "--exhaustive" in sys.argv[1:]
+    args = read_arguments(sys.argv[1:])
+    stopped = choose_library(args)
+    if stopped is not None:
+        return stopped
+    exhaustive_mode = args.exhaustive
     asked = 0
     total_cost = 0.0
     while True:

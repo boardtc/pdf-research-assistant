@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import contextvars
 import importlib
@@ -5,6 +6,7 @@ import inspect
 import json
 import os
 import pickle
+import sys
 import zlib
 from pathlib import Path
 
@@ -16,15 +18,18 @@ from paperqa.settings import Settings
 from tantivy import Document
 from tenacity import stop_after_attempt
 
-from pdf_research_assistant import index_record, local_llm, rebuild_client, rebuild_estimate
+from pdf_research_assistant import index_record, libraries, local_llm, rebuild_client, rebuild_estimate
 from pdf_research_assistant.bootstrap import (
     FAILED_DOCUMENT_ADD_ID,
+    FIRST_LIBRARY,
+    LIBRARY,
     PAPER_DIR,
     build_settings,
     get_allowed_paths,
     get_failed_files,
     get_files_to_index,
     get_indexed_doc_count,
+    use_library,
 )
 from pdf_research_assistant.saved_answers import LOCK_ATTEMPTS, release_writer
 
@@ -470,8 +475,33 @@ def print_estimate():
     return files, result
 
 
-def main() -> int:
+def choose_library(name: str | None) -> libraries.Library:
+    """Rebuild the named library instead of the one last chosen in the app, without changing that one (#199).
+
+    Raises ValueError for a library that doesn't exist.
+    """
+    global settings, PAPER_DIR
+    if not name:
+        return LIBRARY
+    library = libraries.find(name, FIRST_LIBRARY)
+    use_library(library)
+    settings, PAPER_DIR = build_settings(), library.paper_dir
+    return library
+
+
+def main(argv: list[str] | None = None) -> int:
     """Run the async rebuild workflow from console-script entry points, with the estimate before it and the cost after."""
+    parser = argparse.ArgumentParser(prog="pdf-research-rebuild", allow_abbrev=False)
+    parser.add_argument("--library")
+    # Arguments it doesn't know are ignored, as before --library existed.
+    args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)[0]
+    try:
+        library = choose_library(args.library)
+    except ValueError as exc:
+        print(exc)
+        print("\n".join(libraries.describe(FIRST_LIBRARY)))
+        return 2
+    print(f"Library: {library.name}")
     files, before = print_estimate()
     asyncio.run(rebuild_counting_costs(files, before))
     if run_state["failed"]:

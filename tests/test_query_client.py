@@ -151,3 +151,21 @@ def test_a_real_spare_process_answers_the_question_it_is_sent(no_spare_process, 
         "answer": "Why is the sky blue – and what’s Rayleigh?",
         "one_off": {"evidence_k": 3},
     }
+
+
+def test_discard_stops_the_waiting_spare_so_the_next_one_reads_the_new_library(no_spare_process):
+    spare = _process()
+    query_client._spare = spare
+
+    query_client.discard()
+
+    spare.kill.assert_called_once()
+    assert query_client._spare is None
+    query_client.prepare()
+    assert query_client._spare is no_spare_process.return_value
+
+
+def test_discard_does_nothing_without_a_spare(no_spare_process):
+    query_client.discard()
+
+    assert query_client._spare is None

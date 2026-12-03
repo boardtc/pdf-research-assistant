@@ -89,12 +89,16 @@ def bootstrap_module(workspace_tmp_path):
                 name="parse_pdf_with_fallback"
             )
             sys.modules.pop("pdf_research_assistant.bootstrap", None)
-            module = importlib.import_module("pdf_research_assistant.bootstrap")
-            # Point the saved sidebar choices at an empty test folder, so a real saved file never leaks in.
-            with mock.patch.object(
-                module.saved_settings, "SETTINGS_PATH", workspace_tmp_path / "saved_settings.json"
-            ):
-                yield module
+            from pdf_research_assistant import libraries
+
+            # Keep libraries in the test folder too, read when bootstrap is imported.
+            with mock.patch.object(libraries, "LIBRARIES_PATH", workspace_tmp_path / "libraries.json"):
+                module = importlib.import_module("pdf_research_assistant.bootstrap")
+                # Point the saved sidebar choices at an empty test folder, so a real saved file never leaks in.
+                with mock.patch.object(
+                    module.saved_settings, "SETTINGS_PATH", workspace_tmp_path / "saved_settings.json"
+                ):
+                    yield module
             sys.modules.pop("pdf_research_assistant.bootstrap", None)
 
 
@@ -931,3 +935,95 @@ def test_get_out_of_scope_files_is_empty_when_the_pdf_folder_does_not_exist(boot
     _write_files_zip(index_dir, "pqa_index_x", {"a.pdf": "OK"})
 
     assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", workspace_tmp_path / "missing") == []
+
+
+def _second_library(bootstrap_module, workspace_tmp_path, paper_list=""):
+    folder = workspace_tmp_path / "module b"
+    (folder / "week 1" / "reading").mkdir(parents=True)
+    return bootstrap_module.libraries.add(
+        "Module B", str(folder), paper_list, bootstrap_module.FIRST_LIBRARY, bootstrap_module.ENV_INDEX_DIR
+    )
+
+
+def test_first_start_makes_the_env_setup_the_library_using_the_existing_index(bootstrap_module, workspace_tmp_path):
+    assert bootstrap_module.LIBRARY == bootstrap_module.FIRST_LIBRARY
+    assert bootstrap_module.PAPER_DIR == workspace_tmp_path / "papers"
+    assert bootstrap_module.INDEX_DIR == workspace_tmp_path / "index"
+    assert bootstrap_module.MANIFEST_PATH == workspace_tmp_path / "manifest.csv"
+    assert not (workspace_tmp_path / "libraries.json").exists()
+    assert not (workspace_tmp_path / "index").exists()
+
+
+def test_importing_reads_the_library_in_use(bootstrap_module, workspace_tmp_path):
+    library = _second_library(bootstrap_module, workspace_tmp_path)
+    sys.modules.pop("pdf_research_assistant.bootstrap", None)
+
+    module = importlib.import_module("pdf_research_assistant.bootstrap")
+
+    assert module.LIBRARY == library
+    assert module.PAPER_DIR == workspace_tmp_path / "module b"
+    assert module.INDEX_DIR == workspace_tmp_path / "index" / "libraries" / "Module B"
+    assert module.MANIFEST_PATH is None
+
+
+def test_build_settings_for_a_library_uses_its_folder_paper_list_and_index(bootstrap_module, workspace_tmp_path):
+    listed = workspace_tmp_path / "b.csv"
+    listed.write_text("file_location\nweek 1/reading/a.pdf\n", encoding="utf-8")
+    library = _second_library(bootstrap_module, workspace_tmp_path, str(listed))
+
+    settings = bootstrap_module.build_settings(library)
+
+    index = settings.agent.index
+    assert index.paper_directory == library.paper_dir
+    assert index.manifest_file == listed
+    assert index.index_directory == workspace_tmp_path / "index" / "libraries" / "Module B"
+    assert index.files_filter(library.paper_dir / "week 1" / "reading" / "a.pdf")
+    assert not index.files_filter(library.paper_dir / "week 1" / "other.pdf")
+
+
+def test_build_settings_for_a_library_without_paper_list_takes_every_pdf(bootstrap_module, workspace_tmp_path):
+    library = _second_library(bootstrap_module, workspace_tmp_path)
+
+    settings = bootstrap_module.build_settings(library)
+
+    assert settings.agent.index.manifest_file is None
+    assert settings.agent.index.files_filter(library.paper_dir / "week 1" / "reading" / "a.pdf")
+    assert not settings.agent.index.files_filter(library.paper_dir / "notes.txt")
+
+
+def test_use_library_points_every_lookup_at_that_library(bootstrap_module, workspace_tmp_path):
+    library = _second_library(bootstrap_module, workspace_tmp_path)
+    (library.paper_dir / "week 1" / "reading" / "a.pdf").write_bytes(b"%PDF")
+    (workspace_tmp_path / "papers" / "first.pdf").write_bytes(b"%PDF")
+    (workspace_tmp_path / "manifest.csv").write_text("file_location\nfirst.pdf\n", encoding="utf-8")
+    assert bootstrap_module.get_allowed_paths() == {"first.pdf"}
+
+    bootstrap_module.use_library(library)
+
+    assert bootstrap_module.LIBRARY == library
+    assert bootstrap_module.get_allowed_paths() == set()
+    assert bootstrap_module.get_unindexed_files(library.index_dir / "pqa_index_x") == ["week 1/reading/a.pdf"]
+    assert bootstrap_module.build_settings().agent.index.index_directory == library.index_dir
+    _write_files_zip(library.index_dir, "pqa_index_x", {"week 1/reading/a.pdf": "OK"})
+    assert bootstrap_module.get_indexed_doc_count(library.index_dir / "pqa_index_x") == 1
+
+    bootstrap_module.use_library(bootstrap_module.FIRST_LIBRARY)
+
+    assert bootstrap_module.get_allowed_paths() == {"first.pdf"}
+    assert bootstrap_module.get_unindexed_files(workspace_tmp_path / "index" / "none") == ["first.pdf"]
+
+
+def test_a_library_without_paper_list_reads_as_no_manifest(bootstrap_module, workspace_tmp_path):
+    (workspace_tmp_path / "manifest.csv").write_text("file_location\nfirst.pdf\n", encoding="utf-8")
+    bootstrap_module.use_library(_second_library(bootstrap_module, workspace_tmp_path))
+
+    assert not bootstrap_module.manifest_exists()
+    assert bootstrap_module.load_allowed_manifest_paths() == set()
+    assert bootstrap_module.build_settings().agent.index.manifest_file is None
+
+
+def test_reload_library_takes_up_a_switch_saved_by_another_process(bootstrap_module, workspace_tmp_path):
+    library = _second_library(bootstrap_module, workspace_tmp_path)
+
+    assert bootstrap_module.reload_library() == library
+    assert bootstrap_module.PAPER_DIR == library.paper_dir

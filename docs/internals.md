@@ -42,7 +42,8 @@ The modules in `src/pdf_research_assistant/`:
 | `rebuild.py` | The `pdf-research-rebuild` command, also run by the app's rebuild button |
 | `rebuild_client.py` | Starts a rebuild from the app and follows its progress |
 | `rebuild_estimate.py` | The rough cost and time of a rebuild, from a quick local read of the PDFs still to index |
-| `bootstrap.py` | Reads `.env`, finds the PDFs and the index, and builds the PaperQA settings everything else uses |
+| `bootstrap.py` | Reads `.env`, finds the PDFs and the index of the library in use, and builds the PaperQA settings everything else uses |
+| `libraries.py` | Libraries in `libraries.json`: adding, removing and switching, and each library's index folder |
 | `paper_list.py` | Hands PaperQA the paper list's rows when it indexes PDFs, keyed by each path as PaperQA looks it up (with backslashes on Windows) and keeping each row's citation as written |
 | `pdf_parser.py` | Reads PDFs, with a fallback for some PDFs whose fonts the usual reader cannot decode, and a second reading of ProQuest Ebook Central chapters whose italic words and citation years the usual reader moves to the end of the line |
 | `query_once.py` | Answers one question in its own process, for the app and the CLI |
@@ -80,6 +81,7 @@ By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the reposit
 | `PAPER_DIR` | Common root folder containing your PDFs | required |
 | `INDEX_DIR` | Optional override for where the local PaperQA index is stored | `<repo-root>/index` |
 | `MANIFEST_PATH` | Optional CSV manifest of allowed PDFs | `<repo-root>/manifest.csv` |
+| `PDF_RESEARCH_LIBRARIES_FILE` | Where `libraries.json` is kept; the tests point it elsewhere | `<repo-root>/libraries.json` |
 | `PDF_RESEARCH_ASSISTANT_SYNC_DIR` | Optional destination folder for post-push copies of `.env`, `manifest.csv`, and your private `windows-helper-commands.md` notes | unset |
 
 See `.env.example` for the expected keys. Leave `INDEX_DIR` and `MANIFEST_PATH` unset to use the repo-root defaults.
@@ -90,28 +92,29 @@ The app automatically ignores the broken loopback proxy placeholder `127.0.0.1:9
 
 ## Which PDFs are in scope
 
-- The search index is stored in the folder set by `INDEX_DIR`.
+- The search index is stored in the folder set by `INDEX_DIR`, or in `INDEX_DIR/libraries/<name>/` for a [library](settings.md#libraries) added in the app.
 - If `manifest.csv` exists, the app uses it to decide which PDFs are in scope and which metadata to use, unless you choose **All PDFs in the folder** under [Which PDFs are searched](settings.md#which-pdfs-are-searched).
 - If `manifest.csv` does not exist, the app indexes all PDFs under `PAPER_DIR`, subfolders included unless you turn **Search subfolders** off.
-- If you change `MANIFEST_PATH` to a narrower manifest while keeping the same `PAPER_DIR` and `INDEX_DIR`, the next rebuild removes the other papers from that index (questions search the index as it is, so they keep finding them until then). Use a separate `INDEX_DIR` for a subset.
+- If you change `MANIFEST_PATH` to a narrower manifest while keeping the same `PAPER_DIR` and `INDEX_DIR`, the next rebuild removes the other papers from that index (questions search the index as it is, so they keep finding them until then). Add a [library](settings.md#libraries) for a subset instead: it has its own index folder.
 
 ## Files the app writes
 
-These are created as you use the app. The ones in the project folder are ignored by Git.
+These are created as you use the app. The ones in the project folder are ignored by Git. The library's index folder is `INDEX_DIR` for the first [library](settings.md#libraries) and `INDEX_DIR/libraries/<name>/` for each library added in the app, so each library has its own index and these files.
 
 | File | Where | What it holds |
 | --- | --- | --- |
 | `saved_settings.json` | project folder | The answer settings, the library and index settings and the scope (paper list, subfolders) chosen in the sidebar |
 | `local_llm.json` | project folder | The local LLM setup |
 | `research_presets.json` | project folder | Research presets |
+| `libraries.json` | project folder | The libraries (name, PDF folder, paper list, index folder) and the one in use; absent until a library is added, when the `.env` setup is the only library |
 | `exhaustive_runs/` | project folder | One folder per exhaustive search run |
-| `index_names.json` | `INDEX_DIR` | Friendly index names |
-| `last_index.json` | `INDEX_DIR` | The settings of the last built index, for the changed-settings warning |
-| `rebuild.log` | `INDEX_DIR` | Output of the last rebuild started from the app |
-| `rebuild.stop` | `INDEX_DIR` | Written by **Stop rebuild** to ask a running rebuild to stop |
-| `rebuild.cost.json` | `INDEX_DIR` | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
-| `page_counts.json` | `INDEX_DIR` | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
-| `answers/` | `INDEX_DIR` | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
+| `index_names.json` | the library's index folder | Friendly index names |
+| `last_index.json` | the library's index folder | The settings of the last built index, for the changed-settings warning |
+| `rebuild.log` | the library's index folder | Output of the last rebuild started from the app |
+| `rebuild.stop` | the library's index folder | Written by **Stop rebuild** to ask a running rebuild to stop |
+| `rebuild.cost.json` | the library's index folder | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
+| `page_counts.json` | the library's index folder | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
+| `answers/` | the library's index folder | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 
 ## Windows notes
 

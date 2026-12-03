@@ -32,7 +32,7 @@ This installs the project and the `pdf-research` and `pdf-research-rebuild` comm
 
 1. Copy `.env.example` to `.env`.
 2. Set `OPENAI_API_KEY` in `.env`.
-3. Set `PAPER_DIR` in `.env` to the root folder containing your PDFs.
+3. Set `PAPER_DIR` in `.env` to the top folder of your PDFs. PDFs in all its subfolders, at any depth, are included, so they don't need to be in one folder. This setup becomes your first [library](docs/settings.md#libraries); add one for each other set of PDFs with **Add library** in the app.
 4. Optional: copy `manifest.example.csv` to `manifest.csv` if you want curated scope and metadata.
 5. If you use `manifest.csv`, replace the example rows with paths relative to your chosen `PAPER_DIR`.
 
@@ -50,6 +50,7 @@ Streamlit usually opens the app in your browser and prints the local URL, by def
 
 - **Under the title**: the active index and the paper list in use. **Active index details** lets you [name the index](docs/settings.md#index-name).
 - **Sidebar, from the top**:
+  - **Library**: the set of PDFs questions search, with **Add library** and **Remove library** ([reference](docs/settings.md#libraries)).
   - **Research presets**: named sets of settings ([reference](docs/settings.md#research-presets)).
   - **Applies to your next question**: the answer settings. Change them whenever you like; the index is not rebuilt ([reference](docs/settings.md#answer-settings)).
   - **Needs an index rebuild**: the library and index settings ([reference](docs/settings.md#library-and-index-settings)), then **Which PDFs are searched** ([reference](docs/settings.md#which-pdfs-are-searched)).
@@ -120,6 +121,10 @@ For the opposite, background to explain terms, pick **Exploratory** grounding or
 - [Research presets](docs/settings.md#research-presets): set things up, then **Save preset** under a name. **Use this preset** puts it back later.
 - [Import and export](docs/settings.md#import-and-export): to back presets up or move them to another computer.
 
+### Keep a separate library for each course or project
+
+- [Libraries](docs/settings.md#libraries): **Add library** with a name and the course's top PDF folder, then **Rebuild the index**. Pick it in **Library** before asking, so a question searches only that course.
+
 ### Find an old answer
 
 - [Search previous answers](docs/settings.md#search-previous-answers): type a few words and click **Search**. It makes no API calls.
@@ -132,7 +137,7 @@ For the opposite, background to explain terms, pick **Exploratory** grounding or
 
 ### Add PDFs and rebuild the index
 
-1. Add the PDF under your configured `PAPER_DIR`.
+1. Add the PDF anywhere under the library's PDF folder (`PAPER_DIR` for the first library). PDFs in all its subfolders, at any depth, are included, so they don't need to be in one folder.
 2. If you are using a manifest, add a row to `manifest.csv`.
 3. Rebuild the index with **Rebuild the index** in the app or `pdf-research-rebuild` before querying again ([reference](docs/settings.md#rebuild-the-index)).
 4. Start the UI or CLI and ask a question about your PDFs.

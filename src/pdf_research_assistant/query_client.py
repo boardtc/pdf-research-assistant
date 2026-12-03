@@ -43,6 +43,15 @@ def prepare() -> None:
             _spare = start_process()
 
 
+def discard() -> None:
+    """Stop the spare query process, which read the library in use when it started, so prepare starts a new one."""
+    global _spare
+    with _lock:
+        process, _spare = _spare, None
+    if process is not None:
+        process.kill()
+
+
 def take_process() -> subprocess.Popen:
     """Take the spare query process for a question, or start one if there is none still waiting."""
     global _spare

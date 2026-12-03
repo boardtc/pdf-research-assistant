@@ -7,6 +7,7 @@ Each setting starts with a short list: the PaperQA setting it changes, its value
 - [How settings are saved](#how-settings-are-saved)
 - Answer settings: [Search mode](#search-mode), [Quality preset](#quality-preset), [Passages gathered](#passages-gathered), [Most sources in the answer](#most-sources-in-the-answer), [Answer length](#answer-length), [Answer template](#answer-template), [Grounding](#grounding), [Before-answer prompt](#before-answer-prompt), [Speed limits](#speed-limits), [One-off settings](#one-off-settings)
 - Library and index settings: [Saving them and the changed-settings warning](#library-and-index-settings), [Embedding model](#embedding-model), [Chunk size](#chunk-size), [Chunk overlap](#chunk-overlap), [Images and tables](#images-and-tables), [Whole-page pictures](#whole-page-pictures), [Settings you cannot change](#settings-you-cannot-change)
+- [Libraries](#libraries)
 - Which PDFs are searched: [Paper list](#paper-list), [Search subfolders](#search-subfolders), [Saving the scope](#saving-the-scope)
 - [Local LLM setup](#local-llm-setup)
 - [Research presets](#research-presets), [Import and export](#import-and-export)
@@ -223,6 +224,21 @@ Pictures make questions slower as well as dearer: see [Speed limits](#speed-limi
 ### Settings you cannot change
 
 The PDF folder (`PAPER_DIR` in `.env`), the PDF reader and whether the index keeps full folder paths are shown in **Library and index settings** but cannot be changed there. They are part of PaperQA's index name, so they are listed with the others.
+
+## Libraries
+
+- PaperQA settings: `agent.index.paper_directory`, `agent.index.manifest_file` and `agent.index.index_directory`.
+- Values: a name, a PDF folder and an optional paper list for each library. The first library is the setup in `.env` (`PAPER_DIR`, `MANIFEST_PATH`), named after its PDF folder.
+- Cost and time: switching costs nothing. A new library's index is empty until you click **Rebuild the index**, which costs money for embeddings.
+- Affects indexing, questions, exhaustive search, **Search previous answers** and the command line.
+
+Every PDF in a library's PDF folder and in all of its subfolders, at any depth, is included (unless **Search subfolders** is off), so PDFs can stay spread over as many folders as they are now. A paper list narrows that to the PDFs it names, by their paths under the PDF folder.
+
+**Library**, at the top of the sidebar, switches library. Everything on the page then follows the chosen library: the index banner and index name, the "not in the index yet" warning, **Rebuild the index** and its estimate, questions, exhaustive search and **Search previous answers**. The query process kept ready for the next question is restarted, so the next question searches the new library. The choice is kept, so a reload or the command line uses it too. Switching, adding and removing are off while a rebuild or an exhaustive run is going or waiting to start.
+
+**Add library** asks for a name, a PDF folder and an optional paper list, and switches to the new library. A name another library has (ignoring capitals), a name with `< > : " / \ | ? *`, a folder that doesn't exist or a paper list that doesn't exist is refused. **Remove library** takes the library in use off the list after a confirm step and switches to the first one left. It never deletes PDFs or index files, and adding it again with the same name and PDF folder uses its index again. The last library can't be removed.
+
+Each library has its own index folder: `INDEX_DIR` for the first, so its existing index is used as it is, and `INDEX_DIR/libraries/<name>/` for the others. Building one library's index never adds PDFs to or removes them from another's. This matters because PaperQA doesn't name an index after its paper list: with one shared folder, switching paper lists would remove PDFs from the index on its next build. The answer settings, the library and index settings and the scope are shared by every library. Libraries are kept in `libraries.json` ([Files the app writes](internals.md#files-the-app-writes)).
 
 ## Which PDFs are searched
 

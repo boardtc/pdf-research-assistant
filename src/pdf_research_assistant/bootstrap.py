@@ -6,6 +6,7 @@ internal project wiring.
 
 import csv
 from copy import deepcopy
+from functools import partial
 import os
 import pickle
 import zlib
@@ -17,7 +18,7 @@ from dotenv import load_dotenv
 from paperqa import Settings
 from paperqa.settings import AgentSettings, AnswerSettings, IndexSettings, ParsingSettings
 
-from pdf_research_assistant import local_llm, paper_list, rate_profiles, saved_answers, saved_settings, scope_change, settings_groups
+from pdf_research_assistant import libraries, local_llm, paper_list, rate_profiles, saved_answers, saved_settings, scope_change, settings_groups
 from pdf_research_assistant.pdf_parser import parse_pdf_with_fallback
 
 load_dotenv()
@@ -68,14 +69,37 @@ def env_path(name: str, default: Path | None = None, required: bool = False) -> 
     raise RuntimeError(f"{name} is not set.")
 
 
-PAPER_DIR = env_path("PAPER_DIR", required=True)
-INDEX_DIR = env_path("INDEX_DIR", DEFAULT_INDEX_DIR)
-MANIFEST_PATH = env_path("MANIFEST_PATH", DEFAULT_MANIFEST_PATH)
+ENV_PAPER_DIR = env_path("PAPER_DIR", required=True)
+ENV_INDEX_DIR = env_path("INDEX_DIR", DEFAULT_INDEX_DIR)
+ENV_MANIFEST_PATH = env_path("MANIFEST_PATH", DEFAULT_MANIFEST_PATH)
+# The setup in .env is the first library and keeps the index already under INDEX_DIR (#198).
+FIRST_LIBRARY = libraries.first_library(ENV_PAPER_DIR, ENV_MANIFEST_PATH, ENV_INDEX_DIR)
 
 
-def manifest_exists(manifest_path: Path = MANIFEST_PATH) -> bool:
-    """Return whether a manifest file is present at the configured path."""
-    return manifest_path.exists()
+def use_library(library: libraries.Library) -> None:
+    """Point the PDF folder, paper list and index folder every lookup here uses at this library.
+
+    MANIFEST_PATH is None for a library without a paper list. Other processes take up the library in use from
+    libraries.json when they import this module.
+    """
+    global LIBRARY, PAPER_DIR, INDEX_DIR, MANIFEST_PATH
+    LIBRARY = library
+    PAPER_DIR, INDEX_DIR, MANIFEST_PATH = library.paper_dir, library.index_dir, library.paper_list
+
+
+def reload_library() -> libraries.Library:
+    """Use the library saved as in use, which another process or browser tab may have switched, and return it."""
+    use_library(libraries.active(FIRST_LIBRARY))
+    return LIBRARY
+
+
+reload_library()
+
+
+def manifest_exists(manifest_path: Path | None = None) -> bool:
+    """Return whether a manifest file is present at the given path, or the library's; never when it has none."""
+    manifest_path = manifest_path or MANIFEST_PATH
+    return manifest_path is not None and manifest_path.exists()
 
 
 def normalize_relative_pdf_path(file_location: str | Path) -> str:
@@ -84,8 +108,9 @@ def normalize_relative_pdf_path(file_location: str | Path) -> str:
     return str(PurePosixPath(value))
 
 
-def load_allowed_manifest_paths(manifest_path: Path = MANIFEST_PATH) -> set[str]:
-    """Load manifest-listed PDF paths in a normalized relative form."""
+def load_allowed_manifest_paths(manifest_path: Path | None = None) -> set[str]:
+    """Load manifest-listed PDF paths in a normalized relative form, from the library's paper list by default."""
+    manifest_path = manifest_path or MANIFEST_PATH
     if not manifest_exists(manifest_path):
         return set()
     with open(manifest_path, newline="", encoding="utf-8-sig") as handle:
@@ -110,24 +135,25 @@ def saved_scope() -> tuple[str, bool]:
 
 
 def manifest_paths_in_scope(
-    manifest_scope: str, recurse: bool, manifest_path: Path = MANIFEST_PATH
+    manifest_scope: str, recurse: bool, manifest_path: Path | None = None
 ) -> set[str]:
     """Return the paper list's PDF paths that a scope allows; empty when the list is left out or has no paths."""
     return scope_change.manifest_paths_in_scope(load_allowed_manifest_paths(manifest_path), manifest_scope, recurse)
 
 
-def get_allowed_paths(manifest_path: Path = MANIFEST_PATH) -> set[str]:
+def get_allowed_paths(manifest_path: Path | None = None) -> set[str]:
     """Return the relative PDF paths the saved scope allows from the manifest; empty when no manifest is in use."""
     return manifest_paths_in_scope(*saved_scope(), manifest_path)
 
 
-def use_manifest(manifest_path: Path = MANIFEST_PATH) -> bool:
+def use_manifest(manifest_path: Path | None = None) -> bool:
     """Return whether manifest scoping is active for the current configuration."""
     return bool(get_allowed_paths(manifest_path))
 
 
-def normalize_file_location(file_location: str | Path, paper_dir: Path = PAPER_DIR) -> str:
+def normalize_file_location(file_location: str | Path, paper_dir: Path | None = None) -> str:
     """Convert an indexed file path into the manifest-style relative path form."""
+    paper_dir = paper_dir or PAPER_DIR
     value = normalize_relative_pdf_path(file_location)
     prefix = normalize_relative_pdf_path(paper_dir).rstrip("/")
     if prefix and value.startswith(prefix + "/"):
@@ -135,12 +161,16 @@ def normalize_file_location(file_location: str | Path, paper_dir: Path = PAPER_D
     return value
 
 
-def only_manifest(path: str | Path) -> bool:
-    """Allow only manifest-listed PDFs, or all PDFs when no manifest is configured."""
-    current_allowed_paths = get_allowed_paths()
+def only_manifest(path: str | Path, library: libraries.Library | None = None) -> bool:
+    """Allow only manifest-listed PDFs, or all PDFs when no manifest is configured; the library in use by default."""
+    if library is None:
+        current_allowed_paths, paper_dir = get_allowed_paths(), PAPER_DIR
+    else:
+        listed = manifest_paths_in_scope(*saved_scope(), library.paper_list) if library.paper_list else set()
+        current_allowed_paths, paper_dir = listed, library.paper_dir
     if not current_allowed_paths:
         return Path(path).suffix.lower() in PDF_EXTENSIONS
-    return normalize_file_location(path, paper_dir=PAPER_DIR) in current_allowed_paths
+    return normalize_file_location(path, paper_dir=paper_dir) in current_allowed_paths
 
 
 def iter_index_file_archives(index_dir: Path) -> list[Path]:
@@ -160,8 +190,9 @@ def get_active_index_dir(settings: Settings | None = None) -> Path:
     return Path(current_settings.agent.index.index_directory) / current_settings.get_index_name()
 
 
-def get_indexed_doc_count(index_dir: Path = INDEX_DIR) -> int:
+def get_indexed_doc_count(index_dir: Path | None = None) -> int:
     """Count indexed PDFs that are in scope for the current manifest settings."""
+    index_dir = index_dir or INDEX_DIR
     if not index_dir.exists():
         return 0
     current_allowed_paths = get_allowed_paths()
@@ -217,21 +248,23 @@ def get_files_in_scope(paper_dir: Path) -> set[str]:
     return in_scope
 
 
-def get_unindexed_files(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list[str]:
+def get_unindexed_files(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
     """Return the PDFs in the PDF folder that the index does not list yet, as paths under the folder.
 
     These are the files PaperQA would index on a rebuild. A PDF that failed to index is listed in the index
     already, so it is not counted here.
     """
+    paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
         return []
     return sorted(get_files_in_scope(paper_dir) - get_index_entries(index_dir))
 
 
-def get_files_to_index(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list[str]:
+def get_files_to_index(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
     """Return the PDFs a rebuild will index, as paths under the PDF folder: the ones the index does not list yet,
     and the ones that failed before and are still in scope, which the rebuild tries again.
     """
+    paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
         return []
     in_scope = get_files_in_scope(paper_dir)
@@ -239,7 +272,7 @@ def get_files_to_index(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list[str
     return sorted((in_scope - get_index_entries(index_dir)) | (failed & in_scope))
 
 
-def get_out_of_scope_files(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list[str]:
+def get_out_of_scope_files(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
     """Return the PDFs the index holds that are no longer in scope, as paths under the PDF folder.
 
     Questions search the index as it is and never sync it with the folder, so these are still searched until a
@@ -247,6 +280,7 @@ def get_out_of_scope_files(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list
     deleted from the folder. A PDF that failed to index is never searched, so it is not counted here. Nothing
     is counted while the PDF folder is missing.
     """
+    paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
         return []
     indexed = set()
@@ -265,8 +299,9 @@ def get_out_of_scope_files(index_dir: Path, paper_dir: Path = PAPER_DIR) -> list
     return sorted(indexed - get_files_in_scope(paper_dir))
 
 
-def get_failed_files(index_dir: Path = INDEX_DIR) -> list[str]:
+def get_failed_files(index_dir: Path | None = None) -> list[str]:
     """Return unique file paths that PaperQA recorded as failed during indexing."""
+    index_dir = index_dir or INDEX_DIR
     failed = []
     if not index_dir.exists():
         return failed
@@ -292,8 +327,18 @@ def get_model_settings() -> tuple[str, dict]:
     return MODEL_NAME, {}
 
 
-def build_settings() -> Settings:
-    """Build the shared PaperQA settings object used across all entry points, with the sidebar choices applied."""
+def build_settings(library: libraries.Library | None = None) -> Settings:
+    """Build the shared PaperQA settings object used across all entry points, with the sidebar choices applied.
+
+    It is for the library in use unless another is given: its PDF folder, paper list and index folder.
+    """
+    if library is None:
+        paper_dir, index_dir, files_filter = PAPER_DIR, INDEX_DIR, only_manifest
+        manifest_file = MANIFEST_PATH if manifest_exists() else None
+    else:
+        paper_dir, index_dir = library.paper_dir, library.index_dir
+        files_filter = partial(only_manifest, library=library)
+        manifest_file = library.paper_list if library.paper_list and library.paper_list.exists() else None
     model_name, model_config = get_model_settings()
     settings = Settings(
         llm=model_name,
@@ -312,13 +357,13 @@ def build_settings() -> Settings:
             agent_llm=model_name,
             agent_llm_config=deepcopy(model_config),
             index=IndexSettings(
-                paper_directory=PAPER_DIR,
-                index_directory=INDEX_DIR,
-                manifest_file=MANIFEST_PATH if manifest_exists() else None,
+                paper_directory=paper_dir,
+                index_directory=index_dir,
+                manifest_file=manifest_file,
                 use_absolute_paper_directory=False,
                 recurse_subdirectories=True,
                 concurrency=1,
-                files_filter=only_manifest,
+                files_filter=files_filter,
             ),
         ),
     )

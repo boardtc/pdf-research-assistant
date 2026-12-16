@@ -130,7 +130,7 @@ List the technical terms and abbreviations in this question and say in a few wor
 
 It differs from the answer template: a template changes the request that writes the answer, while the before-answer prompt is a request of its own that runs first, on the question alone. So it costs one more call to the answer model, a little more money and a few seconds more per question, and the `Next question:` estimate counts it. It is sent with the same system prompt as the answer, so the grounding mode applies to it too. `{question}` is the only value it can fill in; write `{{` and `}}` for braces of your own. It can be up to 2,000 characters. Leave the box empty to turn it off. Because the reply is added to the passages, PaperQA writes an answer even when no passage was relevant, rather than saying it found nothing; with Strictly grounded the model is still told to reply "I cannot answer." when the passages do not answer the question.
 
-PaperQA also has an after-answer prompt, `prompts.post`, which the app does not offer. In the PaperQA version the app uses (2026.3.18) it is filled in with the question only, never the answer, and its reply replaces the answer and is then added a second time, so the answer that was written is lost.
+PaperQA also has an after-answer prompt, `prompts.post`, which the app does not offer. In the PaperQA version the app uses (2026.8.12) it is filled in with the question only, never the answer, and its reply replaces the answer and is then added a second time, so the answer that was written is lost.
 
 ### Speed limits
 

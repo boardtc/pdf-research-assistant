@@ -88,6 +88,12 @@ def read_question() -> str:
     return line.strip()
 
 
+def describe_no_index(library: str | None) -> str:
+    """Say how to build the missing index; library is the one --library named, if it did."""
+    command = f'pdf-research-rebuild --library "{library}"' if library else "pdf-research-rebuild"
+    return f"There is no index for these settings yet. Build it with {command}, then ask again."
+
+
 def main() -> int:
     """Run the interactive CLI loop that forwards questions to the one-shot query helper."""
     args = read_arguments(sys.argv[1:])
@@ -126,6 +132,11 @@ def main() -> int:
                 print(result.stderr.strip())
             elif result.stdout.strip():
                 print(result.stdout.strip())
+            continue
+        if query_client.found_no_index(payload):
+            # The question was not run, so it is not counted.
+            asked -= 1
+            print(f"\n{describe_no_index(args.library)}")
             continue
         # A failed question also says what it spent before failing.
         cost = payload.get("cost") or 0.0

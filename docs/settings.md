@@ -327,7 +327,7 @@ Under the title, the page names the active index and the paper list in use. Pape
 
 From the app, click **Rebuild the index**. The button appears at the top of the page whenever the index is out of date: it is empty, which includes having just saved new index settings, it is missing PDFs from the paper list, the PDF folder has PDFs it does not list yet, or some PDFs failed to index. It is always under **Library and index settings** in the sidebar as well, for when you have changed a PDF that is already indexed. Neither button is shown while the PDF folder can't be found (see [When the PDF folder is missing](#when-the-pdf-folder-is-missing)), or while it has [no PDFs to index](#when-there-are-no-pdfs-to-index).
 
-Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index fails straight away, at no cost.
+Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index is not run: the reply says there is no index for these settings yet and what to do, and it costs nothing and is not counted in **Usage**.
 
 1. The page lists how many PDFs are in scope, the index that will be built, and a rough cost and time for the PDFs that will actually be indexed (see [The rebuild estimate](#the-rebuild-estimate)). PDFs already in the index are not counted.
 2. Nothing starts until you click **Start paid rebuild**. **Cancel** leaves everything as it was.
@@ -498,7 +498,7 @@ Question (or quit): quit
 Questions asked this session: 1. Total cost: $0.0124
 ```
 
-A question that fails prints its error, then a cost line with what it spent before failing, and that cost is added to the total. If the query helper crashes without reporting anything, there is no cost line and the question adds nothing to the total. If the answer could not be kept for searching later, a note under the cost line says why. With `--exhaustive`, each run reports its own actual cost instead, as described under [Exhaustive search](#exhaustive-search), and there is no session total.
+A question that fails prints its error, then a cost line with what it spent before failing, and that cost is added to the total. If there is no index for the settings in use, the question is not run or counted, and the CLI gives the `pdf-research-rebuild` command that builds one. If the query helper crashes without reporting anything, there is no cost line and the question adds nothing to the total. If the answer could not be kept for searching later, a note under the cost line says why. With `--exhaustive`, each run reports its own actual cost instead, as described under [Exhaustive search](#exhaustive-search), and there is no session total.
 
 #### Choosing the library
 

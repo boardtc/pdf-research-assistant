@@ -278,6 +278,44 @@ def test_main_prints_a_failed_questions_cost_and_adds_it_to_the_session_total(qu
     ]
 
 
+NO_INDEX = SimpleNamespace(
+    returncode=0,
+    stdout=json.dumps(
+        {"ok": False, "error_type": "RuntimeError", "error": "Index pqa_index_1 was empty, please rebuild it.", "cost": 0.0}
+    ),
+    stderr="",
+)
+
+
+@pytest.mark.parametrize(
+    ("argv", "command"),
+    [
+        (["pdf-research"], "pdf-research-rebuild"),
+        (["pdf-research", "--library", "Module 2"], 'pdf-research-rebuild --library "Module 2"'),
+    ],
+)
+def test_main_says_how_to_build_the_index_when_there_is_none_and_counts_no_question(query_papers_module, argv, command):
+    with mock.patch.object(sys, "argv", argv), \
+            mock.patch("builtins.input", side_effect=["question", "quit"]), \
+            mock.patch.object(query_papers_module.query_client, "run", return_value=NO_INDEX), \
+            mock.patch("builtins.print") as print_mock:
+        query_papers_module.main()
+
+    # No error, no cost line and no session total.
+    assert print_mock.call_args_list == [
+        mock.call(f"\nThere is no index for these settings yet. Build it with {command}, then ask again.")
+    ]
+
+
+def test_main_still_counts_the_questions_answered_before_one_with_no_index(query_papers_module):
+    with mock.patch("builtins.input", side_effect=["one", "two", "quit"]), \
+            mock.patch.object(query_papers_module.query_client, "run", side_effect=[_ok_result("First", 0.0012), NO_INDEX]), \
+            mock.patch("builtins.print") as print_mock:
+        query_papers_module.main()
+
+    assert print_mock.call_args_list[-1] == mock.call("\nQuestions asked this session: 1. Total cost: $0.0012")
+
+
 def test_main_prints_no_session_total_when_no_question_was_asked(query_papers_module):
     with mock.patch("builtins.input", return_value="quit"), \
             mock.patch("builtins.print") as print_mock:

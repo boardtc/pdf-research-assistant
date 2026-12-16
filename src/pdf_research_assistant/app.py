@@ -387,6 +387,15 @@ LOCAL_LLM_SAVE_HELP = (
 LOCAL_LLM_CLEAR_HELP = "Forgets the local model details, so answers come from OpenAI again."
 
 
+# Shown in place of an answer when there is no index to search. The second is for a page that offers no rebuild,
+# because the PDF folder is missing or has no PDFs to index; the top of the page then says which.
+NO_INDEX_NOTE = f"There is no index for these settings yet. Click **{REBUILD_LABEL}** first, then ask again."
+NO_INDEX_NO_REBUILD_NOTE = (
+    "There is no index for these settings yet, and one can't be built until the problem shown at the top of the page "
+    "is fixed."
+)
+
+
 def flatten_exception_messages(exc, depth=0):
     indent = "  " * depth
     lines = [f"{indent}{type(exc).__name__}: {exc}"]
@@ -720,6 +729,10 @@ class QueryFailedError(RuntimeError):
         self.cost = cost
 
 
+class NoIndexError(RuntimeError):
+    """A question that was not run, at no cost, because there is no index for the settings in use."""
+
+
 def run_query_subprocess(
     question: str, one_off: dict | None = None
 ) -> tuple[str, float, list[dict], dict | None, str | None]:
@@ -735,6 +748,8 @@ def run_query_subprocess(
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Invalid query response.") from exc
+    if query_client.found_no_index(payload):
+        raise NoIndexError(payload["error"])
     if not payload.get("ok"):
         raise QueryFailedError(
             f"{payload.get('error_type', 'Error')}: {payload.get('error', 'Unknown error')}",
@@ -2328,23 +2343,35 @@ def render_estimate(search_mode: str, one_off: dict) -> None:
 
 
 def describe_query_failure(exc: BaseException) -> str:
+    """Return the error, and the errors grouped under it, if any, that say something else."""
+    top = f"{type(exc).__name__}: {exc}"
+    children = getattr(exc, "exceptions", None) or ()
+    underlying = [line for child in children for line in flatten_exception_messages(child) if line.strip() != top]
+    listed = f"Underlying error(s):\n```\n{chr(10).join(underlying)}\n```\n\n" if underlying else ""
     return (
         "Indexing/search failed.\n\n"
         "Top-level error:\n"
-        f"```\n{type(exc).__name__}: {exc}\n```\n\n"
-        "Underlying error(s):\n"
-        f"```\n{chr(10).join(flatten_exception_messages(exc))}\n```\n\n"
+        f"```\n{top}\n```\n\n"
+        f"{listed}"
         "This usually means one document or a parsing/indexing step failed."
     )
 
 
 def answer_question(
-    question: str, one_off: dict | None = None
-) -> tuple[str, float, list[dict], dict | None, str | None]:
-    """Run one query and show its answer, or its failure; return what to record in the history."""
+    question: str, one_off: dict | None = None, can_rebuild: bool = True
+) -> tuple[str, float | None, list[dict], dict | None, str | None]:
+    """Run one query and show its answer, or its failure; return what to record in the history.
+
+    The cost is None when there was no index, so the question was not run. can_rebuild says whether the page
+    offers a rebuild.
+    """
     with st.spinner("Searching PDFs..."):
         try:
             answer, cost, contexts, recorded_settings, save_error = run_query_subprocess(question, one_off)
+        except NoIndexError:
+            answer = NO_INDEX_NOTE if can_rebuild else NO_INDEX_NO_REBUILD_NOTE
+            st.markdown(answer)
+            return answer, None, [], None, None
         except Exception as exc:
             answer = describe_query_failure(exc)
             # Only a failure reported by the question's own process knows what was spent before it.
@@ -2361,11 +2388,14 @@ def answer_question(
         return answer, cost, contexts, recorded_settings, save_error
 
 
-def submit_question(question: str, app_state: dict, one_off: dict | None = None) -> None:
+def submit_question(
+    question: str, app_state: dict, one_off: dict | None = None, can_rebuild: bool = True
+) -> None:
     """Record a Query-mode question, answer it, and add the answer and its cost to the session.
 
     one_off holds settings changed for this question only. They are used once: afterwards the one-off
-    controls start again, switched off.
+    controls start again, switched off. can_rebuild says whether the page offers a rebuild. A question that was
+    not run, because there is no index, keeps its reply in the chat but is not counted.
     """
     st.session_state.history.append({"role": "user", "content": question})
     sync_persistent_state(app_state)
@@ -2373,22 +2403,18 @@ def submit_question(question: str, app_state: dict, one_off: dict | None = None)
         st.markdown(escape_dollars(question))
 
     with st.chat_message("assistant"):
-        answer, cost, contexts, recorded_settings, save_error = answer_question(question, one_off)
+        answer, cost, contexts, recorded_settings, save_error = answer_question(question, one_off, can_rebuild)
     st.session_state.one_off_round = st.session_state.get("one_off_round", 0) + 1
 
-    item = {
-        "role": "assistant",
-        "id": len(st.session_state.history),
-        "content": answer,
-        "cost": cost,
-        "contexts": contexts,
-        "settings": recorded_settings,
-    }
+    item = {"role": "assistant", "id": len(st.session_state.history), "content": answer}
+    if cost is not None:
+        # render_history draws Copy answer, the sources and the cost only for a reply that has a cost.
+        item |= {"cost": cost, "contexts": contexts, "settings": recorded_settings}
+        st.session_state.total_cost += cost
+        st.session_state.query_count += 1
     if save_error:
         item["save_error"] = save_error
     st.session_state.history.append(item)
-    st.session_state.total_cost += cost
-    st.session_state.query_count += 1
     sync_persistent_state(app_state)
     st.rerun()
 
@@ -2495,7 +2521,7 @@ def main() -> None:
     elif question and search_mode == EXHAUSTIVE_MODE:
         plan_exhaustive_question(question)
     elif question:
-        submit_question(question, app_state, one_off)
+        submit_question(question, app_state, one_off, can_rebuild=not no_rebuild)
 
 
 main()

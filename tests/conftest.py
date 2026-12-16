@@ -8,6 +8,14 @@ from pathlib import Path
 # LiteLLM; processes the tests start inherit it. Set it to False first to test against the latest list.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
+# Keep a real .env out of the tests, with a fake key and no folders set, so a test that forgot to fake a model call
+# can't spend money and none reads a real index (#186). python-dotenv loads nothing while PYTHON_DOTENV_DISABLED is
+# set, LiteLLM's own loading included, and processes the tests start inherit all of this.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["OPENAI_API_KEY"] = "sk-test-not-a-real-key"
+for name in ("PAPER_DIR", "INDEX_DIR", "MANIFEST_PATH"):
+    os.environ.pop(name, None)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = PROJECT_ROOT / "src"
 

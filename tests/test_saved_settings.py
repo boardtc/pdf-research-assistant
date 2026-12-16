@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,6 +168,12 @@ def real_bootstrap(tmp_path, monkeypatch):
     module = importlib.import_module("pdf_research_assistant.bootstrap")
     yield module
     sys.modules.pop("pdf_research_assistant.bootstrap", None)
+
+
+def test_the_real_bootstrap_leaves_the_tests_fake_key_in_place(real_bootstrap):
+    # Compared first, so a failure never prints a real key.
+    is_fake = os.environ["OPENAI_API_KEY"] == "sk-test-not-a-real-key"
+    assert is_fake
 
 
 def test_a_saved_value_reaches_the_settings_each_answer_records(real_bootstrap, tmp_path):

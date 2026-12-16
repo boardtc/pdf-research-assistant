@@ -15,13 +15,18 @@ from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = PACKAGE_ROOT.parents[1]
+# Only the project's own .env: with no path, python-dotenv searches the folders above too, and from a worktree finds
+# the main checkout's (#186). Loaded before PaperQA, so LiteLLM's own variables work from .env as well.
+load_dotenv(PROJECT_ROOT / ".env")
+
 from paperqa import Settings
 from paperqa.settings import AgentSettings, AnswerSettings, IndexSettings, ParsingSettings
 
 from pdf_research_assistant import libraries, local_llm, paper_list, rate_profiles, saved_answers, saved_settings, scope_change, settings_groups
 from pdf_research_assistant.pdf_parser import parse_pdf_with_fallback
-
-load_dotenv()
 
 # Avoid reusing opened Tantivy indexes across different asyncio event loops.
 os.environ.setdefault("PQA_INDEX_DONT_CACHE_INDEXES", "true")
@@ -29,8 +34,6 @@ os.environ.setdefault("PQA_INDEX_DONT_CACHE_INDEXES", "true")
 PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 LOOPBACK_PROXY_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
-PACKAGE_ROOT = Path(__file__).resolve().parent
-PROJECT_ROOT = PACKAGE_ROOT.parents[1]
 DEFAULT_INDEX_DIR = PROJECT_ROOT / "index"
 DEFAULT_MANIFEST_PATH = PROJECT_ROOT / "manifest.csv"
 FAILED_DOCUMENT_ADD_ID = "ERROR"

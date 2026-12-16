@@ -418,10 +418,21 @@ def test_the_stop_check_names_the_same_variable_and_exit_code_as_the_app_side(re
     assert rebuild_index_module.rebuild_client.STOPPED_EXIT_CODE == 3
 
 
-async def _index_one(semaphore, ran):
-    async with semaphore:
-        ran.append(1)
-        return "indexed"
+def _process_file_reading(module, ran):
+    """Return a stand-in for PaperQA's process_file, for PDFs the index does not hold: it takes a turn, then reads the
+    PDF through the rebuild's wrapper of Docs.aadd."""
+
+    async def read(docs, path):
+        ran.append(path)
+
+    aadd = module.mark_started(read)
+
+    async def original(path, semaphore):
+        async with semaphore:
+            await aadd("docs", path)
+            return "indexed"
+
+    return original
 
 
 def test_a_pdf_is_indexed_as_usual_when_no_stop_was_asked_for(rebuild_index_module, workspace_tmp_path, monkeypatch):
@@ -429,14 +440,10 @@ def test_a_pdf_is_indexed_as_usual_when_no_stop_was_asked_for(rebuild_index_modu
 
     _stop_file(workspace_tmp_path, monkeypatch, exists=False)
     ran = []
-
-    async def original(path, semaphore):
-        return await _index_one(semaphore, ran)
-
-    wrapped = rebuild_index_module.stop_between_pdfs(original)
+    wrapped = rebuild_index_module.stop_between_pdfs(_process_file_reading(rebuild_index_module, ran))
 
     assert asyncio.run(wrapped("a.pdf", anyio.Semaphore(1))) == "indexed"
-    assert ran == [1]
+    assert ran == ["a.pdf"]
     assert rebuild_index_module.stop_state["skipped"] == 0
 
 
@@ -448,11 +455,7 @@ def test_a_pdf_that_has_not_started_is_skipped_once_a_stop_was_asked_for(
     _stop_file(workspace_tmp_path, monkeypatch, exists=True)
     ran = []
     semaphore = anyio.Semaphore(1)
-
-    async def original(path, semaphore):
-        return await _index_one(semaphore, ran)
-
-    wrapped = rebuild_index_module.stop_between_pdfs(original)
+    wrapped = rebuild_index_module.stop_between_pdfs(_process_file_reading(rebuild_index_module, ran))
 
     async def run_twice():
         # The second call would wait for ever if the first kept its place in the semaphore.
@@ -461,6 +464,49 @@ def test_a_pdf_that_has_not_started_is_skipped_once_a_stop_was_asked_for(
     assert asyncio.run(asyncio.wait_for(run_twice(), 5)) == [None, None]
     assert ran == []
     assert rebuild_index_module.stop_state["skipped"] == 2
+
+
+def test_a_pdf_the_index_already_holds_is_not_turned_away_by_a_stop(
+    rebuild_index_module, workspace_tmp_path, monkeypatch
+):
+    import anyio
+
+    _stop_file(workspace_tmp_path, monkeypatch, exists=True)
+
+    async def original(path, semaphore):
+        # PaperQA does not read a PDF its index holds.
+        async with semaphore:
+            return "already indexed"
+
+    wrapped = rebuild_index_module.stop_between_pdfs(original)
+
+    assert asyncio.run(wrapped("a.pdf", anyio.Semaphore(1))) == "already indexed"
+    assert rebuild_index_module.stop_state["skipped"] == 0
+
+
+def test_a_pdf_is_not_counted_as_turned_away_by_a_stop_once_the_folder_has_gone(
+    rebuild_index_module, workspace_tmp_path, monkeypatch
+):
+    import anyio
+
+    _stop_file(workspace_tmp_path, monkeypatch, exists=True)
+    monkeypatch.setitem(rebuild_index_module.run_state, "folder_gone", "The PDF folder is missing.")
+    ran = []
+    semaphore = anyio.Semaphore(1)
+    wrapped = rebuild_index_module.stop_between_pdfs(_process_file_reading(rebuild_index_module, ran))
+
+    async def run_twice():
+        # The second call would wait for ever if the first kept its place in the semaphore.
+        return [await wrapped("a.pdf", semaphore), await wrapped("b.pdf", semaphore)]
+
+    assert asyncio.run(asyncio.wait_for(run_twice(), 5)) == [None, None]
+    assert ran == []
+    assert rebuild_index_module.stop_state["skipped"] == 0
+
+
+def test_paperqa_does_not_record_a_pdf_turned_away_by_a_stop_as_failed(rebuild_index_module):
+    # process_file records a PDF as failed for any Exception raised while it is read.
+    assert not issubclass(rebuild_index_module._StopRequested, Exception)
 
 
 def test_a_pdf_already_being_indexed_is_finished_when_a_stop_is_asked_for(
@@ -489,14 +535,13 @@ def test_the_wrapper_finds_the_semaphore_by_name_even_when_it_is_passed_as_a_key
 ):
     import anyio
 
-    _stop_file(workspace_tmp_path, monkeypatch, exists=True)
-
-    async def original(path, semaphore):
-        return await _index_one(semaphore, [])
-
-    wrapped = rebuild_index_module.stop_between_pdfs(original)
+    _stop_file(workspace_tmp_path, monkeypatch, exists=False)
+    monkeypatch.setitem(rebuild_index_module.run_state, "folder_gone", "The PDF folder is missing.")
+    ran = []
+    wrapped = rebuild_index_module.stop_between_pdfs(_process_file_reading(rebuild_index_module, ran))
 
     assert asyncio.run(wrapped("a.pdf", semaphore=anyio.Semaphore(1))) is None
+    assert ran == []
 
 
 def test_paperqas_process_file_still_takes_the_semaphore_the_stop_check_relies_on():

@@ -1,5 +1,6 @@
-"""Rebuilds whose PDFs or PDF folder disappear part way (#214): real PaperQA indexing and real bootstrap on scratch
-folders, with only PaperQA's reading of a PDF faked, so nothing is paid."""
+"""Rebuilds whose PDFs or PDF folder disappear part way (#214), and what a stopped rebuild says is left (#225): real
+PaperQA indexing and real bootstrap on scratch folders, with only PaperQA's reading of a PDF faked, so nothing is paid.
+"""
 
 import asyncio
 import importlib
@@ -318,6 +319,90 @@ def test_a_stop_still_works_after_a_pdf_was_skipped(library):
     assert library.skipped() == started[:1]
     assert library.searchable() == started[1:2]
     assert f"SKIPPED: {started[0]}" in lines
+
+
+# Stopping a rebuild when the index already holds some of the PDFs (#225)
+
+
+def list_in_name_order(library) -> None:
+    """Have PaperQA take the PDFs in the order of their names, as what a stop turns away depends on their order."""
+    import anyio
+
+    rglob = anyio.Path.rglob
+
+    async def sorted_rglob(self, pattern):
+        for path in sorted([path async for path in rglob(self, pattern)], key=str):
+            yield path
+
+    library.monkeypatch.setattr(anyio.Path, "rglob", sorted_rglob)
+
+
+def stop_while_reading(library, name: str) -> None:
+    stop = library.root / "index" / "rebuild.stop"
+    library.on_read = lambda reading: stop.write_text("stop", encoding="utf-8") if reading == name else None
+
+
+def stopped_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith("Stopped at your request")]
+
+
+NOT_STARTED = "Stopped at your request: {} PDFs were not started. PDFs already started were finished and saved."
+
+
+def test_a_stop_counts_only_the_pdfs_the_index_does_not_hold(library):
+    list_in_name_order(library)
+    old = [f"old/{number}.pdf" for number in range(6)]
+    library.add(*old)
+    assert library.rebuild()[0] == 0
+    library.add("new/a.pdf", "new/b.pdf", "new/c.pdf", "new/d.pdf")
+    stop_while_reading(library, "new/b.pdf")
+
+    code, lines = library.rebuild()
+
+    assert code == library.module.rebuild_client.STOPPED_EXIT_CODE
+    assert stopped_lines(lines) == [NOT_STARTED.format(2)]
+    assert library.read == ["new/a.pdf", "new/b.pdf"]
+    assert sorted(library.files()) == library.searchable() == ["new/a.pdf", "new/b.pdf", *old]
+    assert "Failed PDFs: 0" in lines
+    # The comparison is worked out again for the PDFs that were read.
+    assert library.estimated[1:] == [["new/a.pdf", "new/b.pdf"]]
+
+
+def test_a_stop_with_only_indexed_pdfs_still_waiting_leaves_a_finished_rebuild(library):
+    list_in_name_order(library)
+    library.add("old/1.pdf", "old/2.pdf")
+    library.rebuild()
+    library.add("new/a.pdf")
+    stop_while_reading(library, "new/a.pdf")
+
+    code, lines = library.rebuild()
+
+    assert code == 0
+    assert stopped_lines(lines) == []
+    assert library.searchable() == ["new/a.pdf", "old/1.pdf", "old/2.pdf"]
+
+
+def test_a_stop_before_any_pdf_starts_counts_every_pdf_to_index_and_one_that_failed_before(library):
+    library.add("fails.pdf", "old.pdf")
+
+    def fail(name):
+        if name == "fails.pdf":
+            raise ValueError("Could not read document. Is it empty?")
+
+    library.on_read = fail
+    library.rebuild()
+    assert library.files()["fails.pdf"] == "ERROR"
+    library.add("new.pdf")
+    library.before_listing = lambda: (library.root / "index" / "rebuild.stop").write_text("stop", encoding="utf-8")
+
+    code, lines = library.rebuild()
+
+    assert code == library.module.rebuild_client.STOPPED_EXIT_CODE
+    assert stopped_lines(lines) == [NOT_STARTED.format(2)]
+    assert library.read == []
+    assert library.searchable() == ["old.pdf"]
+    # Neither is recorded as failed, so a later rebuild still has both to index.
+    assert "ERROR" not in library.files().values()
 
 
 def test_a_failed_write_is_still_tried_again_when_a_pdf_was_skipped(library):

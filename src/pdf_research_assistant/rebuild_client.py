@@ -5,7 +5,8 @@ included, exactly as `pdf-research-rebuild` does from a terminal. This module mu
 
 One index is shared by everyone using the app, so the running rebuild is kept here, in the server process,
 and not in one browser session. A reloaded page or a second browser tab then still sees it, and cannot start
-a second rebuild beside it.
+a second rebuild beside it. The result of the last rebuild is kept here for the same reason, until it is
+dismissed or a new rebuild starts.
 """
 
 import json
@@ -368,11 +369,25 @@ def collect_result() -> dict | None:
         "comparison": read_comparison(cost_path(run["index_dir"])),
         # How many PDFs the rebuild set out to index, so a failed one can say how many are left.
         "pdf_count": run["pdf_count"],
+        # Tells this result from that of any other rebuild.
+        "started": run["started"],
     }
     return _state["result"]
 
 
-def take_result() -> dict | None:
-    """Return the last finished rebuild's result once, so it is shown once."""
-    result, _state["result"] = _state["result"], None
+def get_result(index_dir: Path) -> dict | None:
+    """Return how the last rebuild ended, or None when there is nothing to show for the library index_dir is in.
+
+    Each library keeps its indexes in a folder of its own. Another library's result is kept, so it shows again once
+    that library is back in use.
+    """
+    result = _state["result"]
+    if result is None or Path(result["index_dir"]).parent != Path(index_dir).parent:
+        return None
     return result
+
+
+def dismiss_result(result: dict) -> None:
+    """Forget a result the user has seen, in every browser tab; the result of a later rebuild is left alone."""
+    if _state["result"] is not None and _state["result"]["started"] == result["started"]:
+        _state["result"] = None

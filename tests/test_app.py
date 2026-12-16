@@ -296,7 +296,7 @@ def imported_pdf_research_assistant(
                     **(
                         {
                             "get_run": mock.Mock(return_value=None),
-                            "take_result": mock.Mock(return_value=None),
+                            "get_result": mock.Mock(return_value=None),
                             "collect_result": mock.Mock(return_value=None),
                             "start": mock.Mock(),
                             "count_pdfs": mock.Mock(return_value=0),
@@ -4552,10 +4552,79 @@ def test_a_rebuild_that_another_session_saw_finish_draws_the_whole_page_again(pd
     module.st.progress.assert_not_called()
 
 
-def test_a_finished_rebuild_is_reported_with_the_end_of_its_log():
-    result = {"ok": True, "log_path": "index/rebuild.log", "lines": ["Indexed after run: 3", "Failed PDFs: 0"]}
+def _kept_result(**changes):
+    return {
+        "ok": True,
+        "log_path": "index/rebuild.log",
+        "lines": [],
+        "index_dir": Path(r"C:\index\active-shard"),
+        "started": datetime(2026, 1, 2, 9, 5),
+    } | changes
 
-    with imported_pdf_research_assistant(rebuild_patches={"take_result": mock.Mock(return_value=result)}) as module:
+
+# The result stays until it is dismissed or a new rebuild starts (#190).
+
+
+def test_the_page_asks_for_the_result_of_the_library_in_use_and_says_when_its_rebuild_started():
+    get_result = mock.Mock(return_value=_kept_result())
+
+    with imported_pdf_research_assistant(rebuild_patches={"get_result": get_result}) as module:
+        module.st.caption.assert_any_call("Rebuild started on 2 January 2026 at 09:05.")
+        module.st.info.assert_not_called()
+        assert "rebuild_dismiss_2026-01-02T09:05:00" in _button_keys(module)
+        module.st.rerun.assert_not_called()
+
+    get_result.assert_called_once_with(Path(r"C:\index\active-shard"))
+
+
+def test_no_kept_result_draws_no_dismiss_button(pdf_research_assistant_module):
+    assert not [key for key in _button_keys(pdf_research_assistant_module) if str(key).startswith("rebuild_dismiss")]
+
+
+def test_dismissing_the_result_forgets_it_and_draws_the_page_again():
+    result = _kept_result()
+    dismiss = mock.Mock()
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=result), "dismiss_result": dismiss},
+        clicked_keys={"rebuild_dismiss_2026-01-02T09:05:00"},
+    ) as module:
+        module.st.rerun.assert_called_once_with()
+
+    dismiss.assert_called_once_with(result)
+
+
+def test_a_dismiss_click_on_an_earlier_result_does_not_dismiss_a_later_one():
+    dismiss = mock.Mock()
+    later = _kept_result(started=datetime(2026, 1, 3, 9, 5))
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=later), "dismiss_result": dismiss},
+        # The click came from a tab that still showed the earlier result.
+        clicked_keys={"rebuild_dismiss_2026-01-02T09:05:00"},
+    ) as module:
+        module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
+
+    dismiss.assert_not_called()
+
+
+def test_a_result_for_an_index_no_longer_in_use_names_that_index():
+    result = _kept_result(index_dir=Path(r"C:\index\old-shard"))
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=result)}, index_names={"old-shard": "Small chunks"}
+    ) as module:
+        name = module.describe_index_name("old-shard", "Small chunks")
+        module.st.info.assert_called_once_with(module.REBUILD_OTHER_INDEX_NOTE.format(index=name))
+        # The page is about the index now in use, so the result must not say the page shows this rebuild's index.
+        assert "page" not in module.REBUILD_FINISHED_NOTICE
+        module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
+
+
+def test_a_finished_rebuild_is_reported_with_the_end_of_its_log():
+    result = _kept_result(lines=["Indexed after run: 3", "Failed PDFs: 0"])
+
+    with imported_pdf_research_assistant(rebuild_patches={"get_result": mock.Mock(return_value=result)}) as module:
         module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
         module.st.expander.assert_any_call(module.REBUILD_LOG_TITLE)
         module.st.code.assert_any_call("Indexed after run: 3\nFailed PDFs: 0")

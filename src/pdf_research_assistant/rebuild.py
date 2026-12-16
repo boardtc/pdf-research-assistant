@@ -27,8 +27,10 @@ from pdf_research_assistant.bootstrap import (
     build_settings,
     get_allowed_paths,
     get_failed_files,
+    get_files_in_scope,
     get_files_to_index,
     get_indexed_doc_count,
+    get_missing_listed_files,
     use_library,
 )
 from pdf_research_assistant.saved_answers import LOCK_ATTEMPTS, release_writer
@@ -284,7 +286,13 @@ async def async_main():
     active_index_dir = get_active_index_dir()
     allowed_paths = get_allowed_paths()
     if allowed_paths:
-        print(f"Manifest PDFs: {len(allowed_paths)}")
+        # A row whose PDF is not in the folder is never indexed, so it is named instead of counted (#187).
+        missing = get_missing_listed_files(get_files_in_scope(PAPER_DIR))
+        print(f"Manifest PDFs: {len(allowed_paths) - len(missing)}")
+        if missing:
+            print(f"Manifest rows without a PDF in the folder: {len(missing)}")
+        for file_location in missing:
+            print(f"NOT IN FOLDER: {file_location}")
     else:
         print("Manifest PDFs: no paper list in use; indexing all PDFs under PAPER_DIR")
     print(f"Indexed before run: {get_indexed_doc_count(index_dir=active_index_dir)}")

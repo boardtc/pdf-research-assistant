@@ -251,16 +251,25 @@ def get_files_in_scope(paper_dir: Path) -> set[str]:
     return in_scope
 
 
-def get_unindexed_files(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
+def get_missing_listed_files(files_in_scope: set[str]) -> list[str]:
+    """Return the paper list's PDFs in scope that are not in the PDF folder, given what get_files_in_scope found."""
+    return sorted(get_allowed_paths() - files_in_scope)
+
+
+def get_unindexed_files(
+    index_dir: Path, paper_dir: Path | None = None, files_in_scope: set[str] | None = None
+) -> list[str]:
     """Return the PDFs in the PDF folder that the index does not list yet, as paths under the folder.
 
     These are the files PaperQA would index on a rebuild. A PDF that failed to index is listed in the index
-    already, so it is not counted here.
+    already, so it is not counted here. files_in_scope saves reading the folder again when it was just read.
     """
     paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
         return []
-    return sorted(get_files_in_scope(paper_dir) - get_index_entries(index_dir))
+    if files_in_scope is None:
+        files_in_scope = get_files_in_scope(paper_dir)
+    return sorted(files_in_scope - get_index_entries(index_dir))
 
 
 def get_files_to_index(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
@@ -275,13 +284,15 @@ def get_files_to_index(index_dir: Path, paper_dir: Path | None = None) -> list[s
     return sorted((in_scope - get_index_entries(index_dir)) | (failed & in_scope))
 
 
-def get_out_of_scope_files(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
+def get_out_of_scope_files(
+    index_dir: Path, paper_dir: Path | None = None, files_in_scope: set[str] | None = None
+) -> list[str]:
     """Return the PDFs the index holds that are no longer in scope, as paths under the PDF folder.
 
     Questions search the index as it is and never sync it with the folder, so these are still searched until a
     rebuild removes them: PDFs left out by a narrower paper list or with subfolders turned off, and PDFs
     deleted from the folder. A PDF that failed to index is never searched, so it is not counted here. Nothing
-    is counted while the PDF folder is missing.
+    is counted while the PDF folder is missing. files_in_scope is as in get_unindexed_files.
     """
     paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
@@ -299,7 +310,9 @@ def get_out_of_scope_files(index_dir: Path, paper_dir: Path | None = None) -> li
         )
     if not indexed:
         return []
-    return sorted(indexed - get_files_in_scope(paper_dir))
+    if files_in_scope is None:
+        files_in_scope = get_files_in_scope(paper_dir)
+    return sorted(indexed - files_in_scope)
 
 
 def get_failed_files(index_dir: Path | None = None) -> list[str]:

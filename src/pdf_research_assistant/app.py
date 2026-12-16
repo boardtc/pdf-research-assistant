@@ -134,6 +134,10 @@ REBUILD_NO_FOLDER_NOTICE = (
     "The index rebuild did not start, because the PDF folder could not be found. Nothing was indexed or removed "
     "from the index, and it cost nothing. The log below names the folder."
 )
+MISSING_LISTED_FIX = (
+    "Put the PDFs back, or correct their paths in the paper list. A path is given from the PDF folder and must "
+    "match exactly, capitals included."
+)
 REBUILD_STOP_LABEL = "Stop rebuild"
 REBUILD_STOP_HELP = (
     "Starts no more PDFs. The ones already under way are finished and saved, which can take a minute or two. "
@@ -889,17 +893,19 @@ def select_index_status(
     unindexed_count: int,
     out_of_scope_count: int = 0,
     missing_folder: str | None = None,
+    nothing_in_scope: bool = False,
 ) -> list[tuple[str, str]]:
     """Return the index banner as (level, message) pairs; a manifest count of 0 means no manifest.
 
     Questions search the index as it is and never add or remove PDFs themselves, so the banner says when a
     rebuild is needed first: when there is no index, when the PDF folder has PDFs the index does not list yet,
     or when the index holds PDFs that are no longer in scope. missing_folder is the message for a PDF folder that
-    cannot be found; it takes the place of "Index not found", since a rebuild would do nothing.
+    cannot be found; it takes the place of "Index not found", since a rebuild would do nothing. nothing_in_scope
+    means the paper list names no PDF that is in the folder; describe_missing_listed says so instead.
     """
-    use_manifest_scope = manifest_count > 0
+    use_manifest_scope = manifest_count > 0 or nothing_in_scope
     folder_status = [("error", escape_markdown(missing_folder))] if missing_folder else []
-    if indexed_count == 0 and missing_folder:
+    if indexed_count == 0 and (missing_folder or nothing_in_scope):
         return folder_status
     if indexed_count == 0:
         scope = f" for {manifest_count} manifest PDFs" if use_manifest_scope else ""
@@ -922,6 +928,37 @@ def select_index_status(
     if out_of_scope_count:
         status.append(("warning", describe_out_of_scope(out_of_scope_count)))
     return status + folder_status
+
+
+def describe_missing_listed(missing_count: int, present_count: int) -> tuple[str, str]:
+    """Return the level and message for paper list rows whose PDF is not in the PDF folder.
+
+    present_count is how many rows do have one. With none, a rebuild would index nothing and remove every PDF the
+    index holds, so it is an error and the page offers no rebuild.
+    """
+    if not present_count:
+        none = (
+            "The only PDF in the paper list is not"
+            if missing_count == 1
+            else f"None of the {missing_count} PDFs in the paper list is"
+        )
+        return "error", (
+            f"{none} in the PDF folder, so there is nothing to index and no rebuild is offered. {MISSING_LISTED_FIX}"
+        )
+    rows, they_are = ("1 row", "it is") if missing_count == 1 else (f"{missing_count} rows", "they are")
+    has = "has" if missing_count == 1 else "have"
+    return "warning", (
+        f"{rows} in the paper list {has} no PDF in the PDF folder, so {they_are} left out. {MISSING_LISTED_FIX}"
+    )
+
+
+def render_missing_listed(missing: list[str], present_count: int) -> None:
+    """Say how many paper list rows have no PDF in the folder, and list them."""
+    if not missing:
+        return
+    render_index_status([describe_missing_listed(len(missing), present_count)])
+    with st.expander("Show paper list rows without a PDF"):
+        st.code("\n".join(missing))
 
 
 def render_index_status(status: list[tuple[str, str]]) -> None:
@@ -947,18 +984,24 @@ def describe_active_index(
     manifest_count: int,
     paper_dir: Path,
     friendly_name: str | None = None,
+    missing_count: int = 0,
 ) -> dict[str, str | None]:
-    """Describe the index the query path uses; a manifest count of 0 means no paper list is in use.
+    """Describe the index the query path uses.
 
-    "name" is the friendly name the user gave the index, or None; "folder_name" is PaperQA's own name for it.
+    manifest_count is how many PDFs the paper list names that are in the folder, and missing_count how many are
+    not; both are 0 when no paper list is in use. "name" is the friendly name the user gave the index, or None;
+    "folder_name" is PaperQA's own name for it.
     """
-    use_manifest_scope = manifest_count > 0
+    use_manifest_scope = manifest_count > 0 or missing_count > 0
+    paper_list = f"{manifest_count} PDF" if manifest_count == 1 else f"{manifest_count} PDFs"
+    if missing_count:
+        paper_list += ", 1 row without a PDF" if missing_count == 1 else f", {missing_count} rows without a PDF"
     return {
         "name": friendly_name,
         "folder_name": active_index_dir.name,
         "folder": str(active_index_dir),
         "paper_list": (
-            f"`{manifest_path.name}` ({manifest_count} PDFs)"
+            f"`{manifest_path.name}` ({paper_list})"
             if use_manifest_scope
             else "none, so all PDFs in the PDF folder are in scope"
         ),
@@ -1640,7 +1683,7 @@ def render_changed_note(setting: settings_groups.Setting, changed: dict, index_c
 
 
 def render_reindex_settings(
-    settings, index_changes: dict | None = None, busy: bool = False, folder_missing: bool = False
+    settings, index_changes: dict | None = None, busy: bool = False, no_rebuild: bool = False
 ) -> None:
     """Show each setting that cannot change without rebuilding the index, with a control where it can change.
 
@@ -1648,7 +1691,8 @@ def render_reindex_settings(
     index_changes comes from index_record.find_changes; each changed setting also says what it was.
     busy means a rebuild or an exhaustive search is under way or waiting to be confirmed, so no rebuild is
     offered. While a rebuild runs the settings cannot be saved either, because it is using them.
-    folder_missing means the PDF folder cannot be found, so no rebuild is offered.
+    no_rebuild means there is nothing a rebuild could index: the PDF folder cannot be found, or it has none of the
+    PDFs in the paper list.
     """
     rebuilding = rebuild_client.get_run() is not None
     changed = {item["key"]: item["was"] for item in (index_changes or {}).get("settings", [])}
@@ -1676,7 +1720,7 @@ def render_reindex_settings(
                 render_index_settings_reset()
                 if (
                     not busy
-                    and not folder_missing
+                    and not no_rebuild
                     and st.button(REBUILD_LABEL, key="rebuild_offer_sidebar", help=REBUILD_HELP)
                 ):
                     request_rebuild()
@@ -2184,7 +2228,7 @@ def render_library_picker(busy: bool) -> None:
 
 
 def render_sidebar(
-    app_state: dict, settings, index_changes: dict | None = None, busy: bool = False, folder_missing: bool = False
+    app_state: dict, settings, index_changes: dict | None = None, busy: bool = False, no_rebuild: bool = False
 ) -> tuple[str, dict]:
     """Show the sidebar: the library, research presets, then settings in two groups; return the search mode and
     one-off changes."""
@@ -2193,7 +2237,7 @@ def render_sidebar(
         st.header("Settings")
         presets_slot = st.container()
     search_mode, one_off = render_instant_settings(settings)
-    render_reindex_settings(settings, index_changes, busy, folder_missing)
+    render_reindex_settings(settings, index_changes, busy, no_rebuild)
     render_scope_settings(settings)
     render_usage(app_state)
     # Last, so it reads the choices every control above has saved during this run.
@@ -2355,7 +2399,6 @@ def main() -> None:
 
     # Another browser tab may have switched library since this page was drawn.
     bootstrap.reload_library()
-    manifest_count = len(bootstrap.get_allowed_paths())
     settings = bootstrap.build_settings()
     active_index_dir = bootstrap.get_active_index_dir(settings)
     indexed_count = bootstrap.get_indexed_doc_count(index_dir=active_index_dir)
@@ -2372,11 +2415,21 @@ def main() -> None:
         index_changes = index_changes | {"name": names.get(index_changes["index"])}
     failed_files = bootstrap.get_failed_files(index_dir=active_index_dir)
     missing_folder = rebuild_client.describe_missing_folder(bootstrap.PAPER_DIR)
-    # Without the folder there is nothing to compare the index with.
-    unindexed_count = 0 if missing_folder else len(bootstrap.get_unindexed_files(active_index_dir))
-    out_of_scope_count = 0 if missing_folder else len(bootstrap.get_out_of_scope_files(active_index_dir))
-    if missing_folder and st.session_state.get("rebuild_pending"):
-        # The folder went missing at the confirm step, so there is nothing left to confirm.
+    # Read once for the whole page, as the folder can be on a slow synced drive.
+    files_in_scope = set() if missing_folder else bootstrap.get_files_in_scope(bootstrap.PAPER_DIR)
+    # Without the folder there is nothing to compare the paper list or the index with.
+    missing_listed = [] if missing_folder else bootstrap.get_missing_listed_files(files_in_scope)
+    # Only the rows whose PDF is in the folder count, as the others can never be indexed (#187).
+    manifest_count = len(bootstrap.get_allowed_paths()) - len(missing_listed)
+    nothing_in_scope = bool(missing_listed) and not manifest_count
+    # A rebuild would index nothing, and would remove every PDF the index holds.
+    no_rebuild = bool(missing_folder) or nothing_in_scope
+    unindexed_count = out_of_scope_count = 0
+    if not no_rebuild:
+        unindexed_count = len(bootstrap.get_unindexed_files(active_index_dir, files_in_scope=files_in_scope))
+        out_of_scope_count = len(bootstrap.get_out_of_scope_files(active_index_dir, files_in_scope=files_in_scope))
+    if no_rebuild and st.session_state.get("rebuild_pending"):
+        # The PDFs went missing at the confirm step, so there is nothing left to confirm.
         end_rebuild_pending()
     exhaustive_pending = st.session_state.get("exhaustive_pending")
     exhaustive_run = st.session_state.get("exhaustive_run")
@@ -2385,17 +2438,21 @@ def main() -> None:
     rebuild_busy = rebuilding or bool(st.session_state.get("rebuild_pending"))
     busy = bool(exhaustive_pending or exhaustive_run or rebuild_busy)
     render_index_banner(
-        # The warning about changed settings says to rebuild, which cannot be done without the folder.
-        None if missing_folder else index_changes,
-        select_index_status(indexed_count, manifest_count, unindexed_count, out_of_scope_count, missing_folder),
+        # The warning about changed settings says to rebuild, which cannot be done without PDFs.
+        None if no_rebuild else index_changes,
+        select_index_status(
+            indexed_count, manifest_count, unindexed_count, out_of_scope_count, missing_folder, nothing_in_scope
+        ),
         rebuilding,
     )
+    if not rebuilding:
+        render_missing_listed(missing_listed, manifest_count)
     render_rebuild(
         settings,
         active_index_dir,
         manifest_count,
         indexed_count,
-        out_of_date=not missing_folder
+        out_of_date=not no_rebuild
         and index_needs_rebuild(indexed_count, manifest_count, failed_files, unindexed_count, out_of_scope_count),
         busy=busy,
     )
@@ -2406,6 +2463,7 @@ def main() -> None:
             manifest_count,
             bootstrap.PAPER_DIR,
             names.get(active_index_dir.name),
+            len(missing_listed),
         )
     )
     render_failed_files(failed_files)
@@ -2414,7 +2472,7 @@ def main() -> None:
     query_client.prepare()
     app_state = get_persistent_app_state()
     init_session_state(app_state)
-    search_mode, one_off = render_sidebar(app_state, settings, index_changes, busy, bool(missing_folder))
+    search_mode, one_off = render_sidebar(app_state, settings, index_changes, busy, no_rebuild)
     render_answer_search()
     render_history(st.session_state.history)
 

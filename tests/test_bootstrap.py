@@ -1118,3 +1118,37 @@ def test_importing_uses_the_library_the_command_line_named_without_changing_the_
     assert module.LIBRARY == library
     assert module.INDEX_DIR == workspace_tmp_path / "index" / "libraries" / "Module B"
     assert module.libraries.load(module.FIRST_LIBRARY)[1] == "papers"
+
+
+# Paper list rows whose PDF is not in the folder (#187).
+
+
+@pytest.mark.parametrize(
+    "listed, in_scope, expected",
+    [
+        ({"b.pdf", "a.pdf", "here.pdf"}, {"here.pdf"}, ["a.pdf", "b.pdf"]),
+        ({"here.pdf"}, {"here.pdf"}, []),
+        # Without a paper list no row can be missing.
+        (set(), {"here.pdf"}, []),
+    ],
+)
+def test_get_missing_listed_files_names_the_rows_in_scope_without_a_pdf(bootstrap_module, listed, in_scope, expected):
+    with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=listed):
+        assert bootstrap_module.get_missing_listed_files(in_scope) == expected
+
+
+def test_files_in_scope_already_listed_are_not_read_from_the_folder_again(bootstrap_module, workspace_tmp_path):
+    index_dir = workspace_tmp_path / "index"
+    index_dir.mkdir()
+    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps({"old.pdf": "h1"})))
+
+    with mock.patch.object(bootstrap_module, "get_files_in_scope") as listing:
+        unindexed = bootstrap_module.get_unindexed_files(index_dir, workspace_tmp_path, files_in_scope={"new.pdf"})
+        out_of_scope = bootstrap_module.get_out_of_scope_files(
+            index_dir, workspace_tmp_path, files_in_scope={"new.pdf"}
+        )
+        # Nothing in scope is an answer too, not a reason to read the folder.
+        none_in_scope = bootstrap_module.get_unindexed_files(index_dir, workspace_tmp_path, files_in_scope=set())
+
+    listing.assert_not_called()
+    assert (unindexed, out_of_scope, none_in_scope) == (["new.pdf"], ["old.pdf"], [])

@@ -52,6 +52,8 @@ def rebuild_index_module():
     bootstrap_module.get_failed_files = mock.Mock(return_value=[])
     bootstrap_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
     bootstrap_module.get_files_to_index = mock.Mock(return_value=[])
+    bootstrap_module.get_files_in_scope = mock.Mock(return_value=set())
+    bootstrap_module.get_missing_listed_files = mock.Mock(return_value=[])
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
     bootstrap_module.PAPER_DIR = Path("papers")
     from pdf_research_assistant import libraries
@@ -103,6 +105,24 @@ def test_main_prints_manifest_summary_and_rebuild_counts_when_manifest_is_enable
         mock.call("Indexed before run: 1"),
         mock.call("Indexed after run: 2"),
         mock.call("Failed PDFs: 0"),
+    ]
+
+
+def test_main_counts_the_listed_pdfs_in_the_folder_and_names_the_others(rebuild_index_module):
+    rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf", "gone_a.pdf", "gone_b.pdf"})
+    rebuild_index_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf"})
+    rebuild_index_module.get_missing_listed_files = mock.Mock(return_value=["gone_a.pdf", "gone_b.pdf"])
+
+    with mock.patch("builtins.print") as print_mock:
+        asyncio.run(rebuild_index_module.async_main())
+
+    rebuild_index_module.get_files_in_scope.assert_called_once_with(Path("papers"))
+    rebuild_index_module.get_missing_listed_files.assert_called_once_with({"paper_a.pdf"})
+    assert print_mock.call_args_list[:4] == [
+        mock.call("Manifest PDFs: 1"),
+        mock.call("Manifest rows without a PDF in the folder: 2"),
+        mock.call("NOT IN FOLDER: gone_a.pdf"),
+        mock.call("NOT IN FOLDER: gone_b.pdf"),
     ]
 
 

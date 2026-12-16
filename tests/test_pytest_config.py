@@ -50,6 +50,12 @@ def test_the_tests_never_have_a_real_key_or_real_folders():
     assert folders_set == []
 
 
+def test_no_test_sees_pytests_own_command_line():
+    # The commands stop at arguments they don't know, so `python -m pytest -q` failed every test that called a
+    # command's main() without setting a command line first (#232).
+    assert sys.argv == ["pytest"]
+
+
 def test_no_env_file_is_loaded_in_the_tests_or_the_processes_they_start(tmp_path):
     (tmp_path / ".env").write_text("FROM_ENV_FILE=yes\n", encoding="utf-8")
     code = "import os, dotenv; dotenv.load_dotenv('.env'); print(os.getenv('FROM_ENV_FILE'))"

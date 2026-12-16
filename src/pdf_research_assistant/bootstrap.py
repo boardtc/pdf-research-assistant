@@ -198,6 +198,28 @@ def iter_index_file_archives(index_dir: Path) -> list[Path]:
     return [path for path in index_dir.glob("*/files.zip") if path.parent.name != saved_answers.INDEX_NAME]
 
 
+def files_without_text(index_dir: Path, files: dict[str, str]) -> set[str]:
+    """Return the PDFs in an index's file list whose stored text is missing from the index, without the failed ones,
+    which never had any. A question cannot read such a PDF, though PaperQA lists it as indexed (#231)."""
+    stored = {path.name for path in (index_dir / "docs").glob("*.zip")}
+    return {
+        file_location
+        for file_location, status in files.items()
+        if status != FAILED_DOCUMENT_ADD_ID and f"{status}.zip" not in stored
+    }
+
+
+def read_file_list(file_index: Path) -> dict[str, str]:
+    """Return an index's file list, with the PDFs that failed to index but without those whose stored text is missing,
+    as a rebuild indexes them again. Empty when the list cannot be read."""
+    try:
+        files = pickle.loads(zlib.decompress(file_index.read_bytes()))
+    except Exception:
+        return {}
+    lost = files_without_text(file_index.parent, files)
+    return {file_location: status for file_location, status in files.items() if file_location not in lost}
+
+
 def get_active_index_dir(settings: Settings | None = None) -> Path:
     """Return the folder of the index PaperQA uses with these settings."""
     current_settings = settings or build_settings()
@@ -214,11 +236,7 @@ def get_indexed_doc_count(index_dir: Path | None = None) -> int:
     _manifest_scope, recurse = saved_scope()
     indexed = set()
     for file_index in iter_index_file_archives(index_dir):
-        try:
-            data = pickle.loads(zlib.decompress(file_index.read_bytes()))
-        except Exception:
-            continue
-        for file_location, status in data.items():
+        for file_location, status in read_file_list(file_index).items():
             if status == FAILED_DOCUMENT_ADD_ID:
                 continue
             normalized = normalize_file_location(file_location)
@@ -232,16 +250,15 @@ def get_indexed_doc_count(index_dir: Path | None = None) -> int:
 
 
 def get_index_entries(index_dir: Path) -> set[str]:
-    """Return every PDF the index lists in the manifest form, failed ones included, whatever the scope."""
+    """Return every PDF the index lists in the manifest form, failed ones included, whatever the scope.
+
+    A PDF whose stored text is missing is left out (read_file_list).
+    """
     entries = set()
     if not index_dir.exists():
         return entries
     for file_index in iter_index_file_archives(index_dir):
-        try:
-            data = pickle.loads(zlib.decompress(file_index.read_bytes()))
-        except Exception:
-            continue
-        entries.update(normalize_file_location(file_location) for file_location in data)
+        entries.update(normalize_file_location(file_location) for file_location in read_file_list(file_index))
     return entries
 
 
@@ -323,13 +340,9 @@ def get_out_of_scope_files(
         return []
     indexed = set()
     for file_index in iter_index_file_archives(index_dir) if index_dir.exists() else []:
-        try:
-            data = pickle.loads(zlib.decompress(file_index.read_bytes()))
-        except Exception:
-            continue
         indexed.update(
             normalize_file_location(file_location, paper_dir=paper_dir)
-            for file_location, status in data.items()
+            for file_location, status in read_file_list(file_index).items()
             if status != FAILED_DOCUMENT_ADD_ID
         )
     if not indexed:

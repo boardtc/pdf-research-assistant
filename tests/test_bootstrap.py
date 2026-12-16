@@ -34,6 +34,14 @@ def _write_files_zip(index_dir: Path, shard_name: str, payload: dict) -> None:
     shard_dir.mkdir(parents=True, exist_ok=True)
     data = zlib.compress(pickle.dumps(payload))
     (shard_dir / "files.zip").write_bytes(data)
+    _write_texts(shard_dir, payload)
+
+
+def _write_texts(shard_dir: Path, payload: dict) -> None:
+    """Put a stored text in the index for each PDF in its file list, as PaperQA does for those it indexed."""
+    (shard_dir / "docs").mkdir(exist_ok=True)
+    for status in set(payload.values()) - {"ERROR"}:
+        (shard_dir / "docs" / f"{status}.zip").touch()
 
 
 @pytest.fixture
@@ -819,6 +827,50 @@ def test_get_index_entries_lists_every_entry_including_failed_ones_whatever_the_
     assert bootstrap_module.get_index_entries(index_dir) == {"a.pdf", "sub/b.pdf", "c.pdf"}
 
 
+# A listed PDF whose stored text is missing (#231)
+
+
+@pytest.fixture
+def index_missing_a_text(bootstrap_module, workspace_tmp_path):
+    """Yield an index of two PDFs and one that failed, with lost.pdf's text missing. All three are in the folder."""
+    folder = workspace_tmp_path / "index" / "one"
+    entries = {"kept.pdf": "hash-k", "lost.pdf": "hash-l", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID}
+    _write_files_zip(folder.parent, "one", entries)
+    (folder / "docs" / "hash-l.zip").unlink()
+    with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
+        yield folder
+
+
+def test_files_without_text_are_those_listed_as_indexed_with_no_stored_text(bootstrap_module, index_missing_a_text):
+    files = {"kept.pdf": "hash-k", "lost.pdf": "hash-l", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID}
+
+    assert bootstrap_module.files_without_text(index_missing_a_text, files) == {"lost.pdf"}
+
+
+def test_files_without_text_are_all_the_indexed_ones_when_the_folder_of_texts_is_missing(
+    bootstrap_module, index_missing_a_text
+):
+    shutil.rmtree(index_missing_a_text / "docs")
+
+    files = {"kept.pdf": "hash-k", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID}
+    assert bootstrap_module.files_without_text(index_missing_a_text, files) == {"kept.pdf"}
+
+
+def test_a_pdf_without_its_text_counts_as_not_indexed_everywhere(bootstrap_module, index_missing_a_text):
+    in_scope = {"kept.pdf", "lost.pdf", "failed.pdf"}
+    papers = index_missing_a_text.parent
+
+    assert bootstrap_module.get_indexed_doc_count(index_missing_a_text) == 1
+    assert bootstrap_module.get_index_entries(index_missing_a_text) == {"kept.pdf", "failed.pdf"}
+    assert bootstrap_module.get_unindexed_files(index_missing_a_text, papers, in_scope) == ["lost.pdf"]
+    assert bootstrap_module.get_files_to_index(index_missing_a_text, papers, in_scope) == ["failed.pdf", "lost.pdf"]
+    assert bootstrap_module.get_failed_files(index_missing_a_text) == ["failed.pdf"]
+
+
+def test_a_pdf_without_its_text_is_not_among_those_still_searched_out_of_scope(bootstrap_module, index_missing_a_text):
+    assert bootstrap_module.get_out_of_scope_files(index_missing_a_text, index_missing_a_text, {"x.pdf"}) == ["kept.pdf"]
+
+
 def test_get_index_entries_skips_unreadable_index_files(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     (index_dir / "bad").mkdir(parents=True)
@@ -843,6 +895,7 @@ def test_count_when_every_pdf_failed_is_zero_unless_the_index_holds_only_failure
     index_dir = workspace_tmp_path / "pqa_index_1"
     index_dir.mkdir()
     (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    _write_texts(index_dir, entries)
 
     assert bootstrap_module.count_when_every_pdf_failed(index_dir) == expected
 
@@ -881,13 +934,9 @@ def test_get_unindexed_files_leaves_out_pdfs_the_index_lists_failed_ones_include
     index_dir = workspace_tmp_path / "index" / "pqa_index_x"
     index_dir.mkdir(parents=True)
     # PaperQA lists files by their path under the PDF folder, with Windows separators on Windows.
-    (index_dir / "files.zip").write_bytes(
-        zlib.compress(
-            pickle.dumps(
-                {"kept.pdf": "OK", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID, r"sub\kept.pdf": "OK"}
-            )
-        )
-    )
+    entries = {"kept.pdf": "OK", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID, r"sub\kept.pdf": "OK"}
+    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    _write_texts(index_dir, entries)
 
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.get_unindexed_files(index_dir, paper_dir) == ["new.pdf"]
@@ -922,9 +971,9 @@ def test_get_files_to_index_lists_new_pdfs_and_failed_ones_still_in_scope(bootst
     index_dir.mkdir(parents=True)
     failed = bootstrap_module.FAILED_DOCUMENT_ADD_ID
     # gone.pdf failed once and has since left the folder, so a rebuild does not retry it.
-    (index_dir / "files.zip").write_bytes(
-        zlib.compress(pickle.dumps({"kept.pdf": "OK", "failed.pdf": failed, "gone.pdf": failed}))
-    )
+    entries = {"kept.pdf": "OK", "failed.pdf": failed, "gone.pdf": failed}
+    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    _write_texts(index_dir, entries)
 
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.get_files_to_index(index_dir, paper_dir) == ["failed.pdf", "new.pdf"]
@@ -1185,6 +1234,7 @@ def test_files_in_scope_already_listed_are_not_read_from_the_folder_again(bootst
     index_dir = workspace_tmp_path / "index"
     index_dir.mkdir()
     (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps({"old.pdf": "h1"})))
+    _write_texts(index_dir, {"old.pdf": "h1"})
 
     with mock.patch.object(bootstrap_module, "get_files_in_scope") as listing:
         unindexed = bootstrap_module.get_unindexed_files(index_dir, workspace_tmp_path, files_in_scope={"new.pdf"})

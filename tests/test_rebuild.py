@@ -53,6 +53,7 @@ def rebuild_index_module():
     bootstrap_module.get_failed_files = mock.Mock(return_value=[])
     bootstrap_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
     bootstrap_module.get_files_to_index = mock.Mock(return_value=[])
+    bootstrap_module.files_without_text = mock.Mock(return_value=set())
     bootstrap_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
     bootstrap_module.get_out_of_scope_files = mock.Mock(return_value=[])
     bootstrap_module.saved_scope = mock.Mock(return_value=("manifest", True))
@@ -775,10 +776,11 @@ def test_saving_the_index_gives_up_on_a_held_lock_after_the_capped_tries(
 def test_removing_a_pdf_gives_up_on_a_held_lock_after_the_capped_tries(
     rebuild_index_module, locked_index_folder, counted_lock_waits
 ):
+    _write_files_zip(locked_index_folder / "locked", {"a.pdf": "hash", "b.pdf": "other"})
     index = _capped_index(rebuild_index_module, locked_index_folder)
 
     with pytest.raises(Exception, match="Failed to acquire lock"):
-        asyncio.run(index.delete_document("a.pdf"))
+        asyncio.run(index.remove_from_index("a.pdf"))
 
     assert len(counted_lock_waits) == rebuild_index_module.LOCK_ATTEMPTS - 1
 
@@ -1079,21 +1081,22 @@ def test_a_pdf_already_in_the_index_is_not_added_or_remembered_again(rebuild_ind
     _close(index)
 
 
-def test_a_removal_is_written_again_when_its_save_fails(rebuild_index_module, workspace_tmp_path, no_write_pauses):
+def test_a_removal_is_saved_when_its_first_write_fails(rebuild_index_module, workspace_tmp_path, no_write_pauses):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
-    # PaperQA removes by the whole file location as one word, which only a name of one word matches.
     async def run():
-        await index.add_document(_doc("alpha"))
+        await index.add_document(_doc("a.pdf"))
         await index.save_index()
-        await index.add_document(_doc("beta"))
+        await index.add_document(_doc("b.pdf"))
         index._writer = _FailingWriter(index._writer, "commit")
         with mock.patch("builtins.print"):
-            await index.delete_document("alpha")
+            await index.remove_from_index("a.pdf")
 
     asyncio.run(run())
 
-    assert _indexed_names(index) == ["beta"]
+    saved = pickle.loads(zlib.decompress((workspace_tmp_path / "written" / "files.zip").read_bytes()))
+    assert list(saved) == ["b.pdf"]
+    assert "b.pdf" in _indexed_names(index)
     assert index.unsaved == []
     _close(index)
 

@@ -23,6 +23,10 @@ APP_PATH = PROJECT_ROOT / "src" / "pdf_research_assistant" / "app.py"
 def write_index(index_dir: Path, entries: dict) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
     (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    # The stored text of each PDF, which the page looks for but does not read.
+    (index_dir / "docs").mkdir(exist_ok=True)
+    for filehash in entries.values():
+        (index_dir / "docs" / f"{filehash}.zip").touch()
 
 
 @pytest.fixture
@@ -100,6 +104,24 @@ def test_first_start_shows_the_existing_index_as_the_only_library(two_libraries)
     assert picker(page).options == ["course a"]
     assert "Index available for 1 PDFs in the PDF folder." in texts(page)
     assert not (two_libraries["root"] / "libraries.json").exists()
+
+
+def test_the_page_offers_to_index_again_a_pdf_whose_stored_text_is_missing(two_libraries):
+    (two_libraries["root"] / "course a" / "lost.pdf").write_bytes(b"%PDF-1.4")
+    write_index(two_libraries["first_index"], {"a.pdf": "a1", "lost.pdf": "l1"})
+    (two_libraries["first_index"] / "docs" / "l1.zip").unlink()
+
+    page = open_page()
+
+    shown = texts(page)
+    assert "Index available for 1 PDFs in the PDF folder." in shown
+    assert "1 PDF in the PDF folder is not in the index yet" in shown
+    with mock.patch(
+        "pdf_research_assistant.rebuild_estimate.estimate_files", return_value=fake_estimate()
+    ) as estimate:
+        next(button for button in page.button if button.label == "Rebuild the index").click()
+        page.run()
+    assert estimate.call_args.args[2] == ["lost.pdf"]
 
 
 def test_after_switching_the_page_shows_only_the_chosen_library(two_libraries):

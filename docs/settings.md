@@ -53,7 +53,7 @@ With fixed steps PaperQA asks the answer model for a few searches, then searches
 
 The bundled presets also change settings that live elsewhere: how many requests are sent at once belongs to **Speed limits**, the chunk size and document details in `high_quality.json` would need an index rebuild, and `debug.json`'s Anthropic model would replace the answer model. Those are left out, and so are the answer template, grounding and before-answer prompt, so a preset combines with any of them.
 
-Picking a preset replaces any passages, sources or answer length you set before. You can still change those afterwards: your change is used on top of the preset, and the preset then shows as **Custom**.
+Picking a preset replaces any passages, sources or answer length you set before. You can still change those afterwards: your change is used on top of the preset, and the preset then shows as **Custom**. Changing a number back to the preset's own value shows the preset's name again.
 
 ### Passages gathered
 
@@ -66,10 +66,12 @@ Picking a preset replaces any passages, sources or answer length you set before.
 ### Most sources in the answer
 
 - PaperQA setting: `answer.answer_max_sources`.
-- Values: 1 to 15, and never more than the passages gathered. Default 5 (PaperQA's default).
+- Values: 1 to 15. Never more than the passages gathered are used. Default 5 (PaperQA's default).
 - Cost and time: more sources cost a little more.
 
 **Most sources in the answer** is the largest number of the gathered passages the answer may cite. More sources cost a little more, because the model is sent more text to write the answer from.
+
+An answer cannot cite more passages than were gathered. If you set **Passages gathered** below this number, the box shows the lower number, the line under it says so, and that is what the next question uses. Your own choice is kept, and comes back when you gather enough passages again. For example, with 5 sources chosen, gathering 4 passages limits the answer to 4 sources, and gathering 10 again puts it back to 5. A number you pick while it is limited becomes your new choice. The same happens in the app, in the one-off settings and on the command line, and the settings listed under each answer show the number that was really used.
 
 ### Answer length
 

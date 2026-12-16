@@ -293,6 +293,16 @@ def test_source_settings_allow_what_paperqa_s_own_presets_use():
     assert (sources.low, sources.high) == (1, 15)
 
 
+@pytest.mark.parametrize(("passages", "sources", "used"), [(4, 5, 4), (5, 5, 5), (10, 5, 5)])
+def test_limit_sources_never_leaves_more_sources_than_passages(tmp_path, passages, sources, used):
+    settings = _real_settings(tmp_path)
+    settings_groups.apply_usable(settings, {"evidence_k": passages, "answer_max_sources": sources})
+
+    settings_groups.limit_sources(settings)
+
+    assert (settings.answer.evidence_k, settings.answer.answer_max_sources) == (passages, used)
+
+
 def test_whole_number_returns_a_value_inside_its_limits():
     check = settings_groups.WholeNumber(1, 30)
 
@@ -318,6 +328,7 @@ def test_source_setting_help_mentions_cost_and_speed_in_plain_words():
 
     assert "cost" in gathered and "longer" in gathered
     assert "cost" in sources
+    assert "never more than the passages gathered" in sources
 
 
 # Answer length choices.

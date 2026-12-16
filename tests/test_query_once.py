@@ -10,6 +10,8 @@ import pytest
 from paperqa.docs import Docs
 from paperqa.types import Context, Doc, ParsedMedia, PQASession, Text
 
+from pdf_research_assistant import query_client
+
 
 def _stub_settings():
     return SimpleNamespace(
@@ -38,6 +40,9 @@ def query_once_module():
 
     # Mock project bootstrap wiring so query_once imports cleanly without requiring .env configuration.
     bootstrap_module.build_settings = mock.Mock(name="build_settings")
+    # The index holds PDFs that can be searched unless a test says every one failed.
+    bootstrap_module.get_active_index_dir = mock.Mock(return_value=Path("index-dir/pqa_index_x"))
+    bootstrap_module.count_when_every_pdf_failed = mock.Mock(return_value=0)
 
     with mock.patch.dict(
         sys.modules,
@@ -491,6 +496,30 @@ def test_run_query_payload_returns_error_payload_when_query_execution_raises(que
         "error": "boom",
         "cost": 0.0,
     }
+
+
+@pytest.mark.parametrize(
+    ("failed", "error"),
+    [
+        (1, "The only PDF in the index failed to index, so there is nothing to search."),
+        (3, "All 3 PDFs in the index failed to index, so there is nothing to search."),
+    ],
+)
+def test_run_query_payload_calls_no_model_when_every_pdf_failed_to_index(query_once_module, failed, error):
+    settings = _stub_settings()
+    query_once_module.build_settings = mock.Mock(return_value=settings)
+
+    with mock.patch.object(query_once_module, "count_when_every_pdf_failed", return_value=failed) as count:
+        result = query_once_module.run_query_payload("Q")
+
+    query_once_module.get_active_index_dir.assert_called_once_with(settings)
+    count.assert_called_once_with(query_once_module.get_active_index_dir.return_value)
+    query_once_module.run_agent.assert_not_called()
+    query_once_module.run_or_ensure.assert_not_called()
+    query_once_module.saved_answers.save_answer.assert_not_called()
+    assert result == {"ok": False, "error_type": "EveryPdfFailedError", "error": error, "cost": 0.0}
+    # The app and the command line recognise the reply.
+    assert query_client.found_every_pdf_failed(result)
 
 
 def _fail_after_tracked_cost(query_once_module, tracked_cost, build_error=None):

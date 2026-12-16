@@ -408,6 +408,9 @@ NO_INDEX_NO_REBUILD_NOTE = (
     "There is no index for these settings yet, and one can't be built until the problem shown at the top of the page "
     "is fixed."
 )
+FAILED_FILES_LABEL = "Show failed PDFs"
+# Follows the reason, when the index lists only PDFs that failed to index.
+EVERY_PDF_FAILED_NOTE = f"See **{FAILED_FILES_LABEL}** at the top of the page."
 
 
 def flatten_exception_messages(exc, depth=0):
@@ -747,6 +750,10 @@ class NoIndexError(RuntimeError):
     """A question that was not run, at no cost, because there is no index for the settings in use."""
 
 
+class EveryPdfFailedError(RuntimeError):
+    """A question that was not run, at no cost, because every PDF in the index failed to index."""
+
+
 def run_query_subprocess(
     question: str, one_off: dict | None = None
 ) -> tuple[str, float, list[dict], dict | None, str | None]:
@@ -764,6 +771,8 @@ def run_query_subprocess(
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Invalid query response.") from exc
     if query_client.found_no_index(payload):
         raise NoIndexError(payload["error"])
+    if query_client.found_every_pdf_failed(payload):
+        raise EveryPdfFailedError(payload["error"])
     if not payload.get("ok"):
         raise QueryFailedError(
             f"{payload.get('error_type', 'Error')}: {payload.get('error', 'Unknown error')}",
@@ -1318,7 +1327,7 @@ def render_failed_files(failed_files: list[str]) -> None:
     if not failed_files:
         return
     st.error(f"{len(failed_files)} PDF(s) failed to index.")
-    with st.expander("Show failed PDFs"):
+    with st.expander(FAILED_FILES_LABEL):
         for file_location in failed_files:
             st.code(file_location)
 
@@ -2467,14 +2476,17 @@ def answer_question(
 ) -> tuple[str, float | None, list[dict], dict | None, str | None]:
     """Run one query and show its answer, or its failure; return what to record in the history.
 
-    The cost is None when there was no index, so the question was not run. can_rebuild says whether the page
+    The cost is None when there was nothing to search, so the question was not run. can_rebuild says whether the page
     offers a rebuild.
     """
     with st.spinner("Searching PDFs..."):
         try:
             answer, cost, contexts, recorded_settings, save_error = run_query_subprocess(question, one_off)
-        except NoIndexError:
-            answer = NO_INDEX_NOTE if can_rebuild else NO_INDEX_NO_REBUILD_NOTE
+        except (NoIndexError, EveryPdfFailedError) as exc:
+            if isinstance(exc, EveryPdfFailedError):
+                answer = f"{exc} {EVERY_PDF_FAILED_NOTE}"
+            else:
+                answer = NO_INDEX_NOTE if can_rebuild else NO_INDEX_NO_REBUILD_NOTE
             st.markdown(answer)
             return answer, None, [], None, None
         except Exception as exc:
@@ -2500,7 +2512,7 @@ def submit_question(
 
     one_off holds settings changed for this question only. They are used once: afterwards the one-off
     controls start again, switched off. can_rebuild says whether the page offers a rebuild. A question that was
-    not run, because there is no index, keeps its reply in the chat but is not counted.
+    not run, because there is nothing to search, keeps its reply in the chat but is not counted.
     """
     st.session_state.history.append({"role": "user", "content": question})
     sync_persistent_state(app_state)

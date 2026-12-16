@@ -197,3 +197,16 @@ def test_found_no_index_knows_the_error_paperqa_really_raises_for_an_empty_index
 )
 def test_found_no_index_is_false_for_any_other_reply(payload):
     assert query_client.found_no_index(payload) is False
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"ok": False, "error_type": "EveryPdfFailedError", "error": "All failed."}, True),
+        ({"ok": False, "error_type": "RuntimeError", "error": "All failed."}, False),
+        ({"ok": False}, False),
+        ({"ok": True, "answer": "A"}, False),
+    ],
+)
+def test_found_every_pdf_failed_goes_by_the_error_type(payload, expected):
+    assert query_client.found_every_pdf_failed(payload) is expected

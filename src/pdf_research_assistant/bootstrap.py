@@ -234,6 +234,16 @@ def get_index_entries(index_dir: Path) -> set[str]:
     return entries
 
 
+def count_when_every_pdf_failed(index_dir: Path) -> int:
+    """Return how many PDFs the index lists when every one of them failed to index, or 0 otherwise.
+
+    PaperQA lists failed PDFs too, so it does not see such an index as empty, though there is nothing to search.
+    """
+    entries = get_index_entries(index_dir)
+    failed = {normalize_file_location(file_location) for file_location in get_failed_files(index_dir)}
+    return len(entries) if entries == failed else 0
+
+
 def get_files_in_scope(paper_dir: Path) -> set[str]:
     """Return the PDFs PaperQA would index on a rebuild, as paths under the PDF folder.
 

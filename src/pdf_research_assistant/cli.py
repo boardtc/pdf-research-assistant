@@ -88,10 +88,17 @@ def read_question() -> str:
     return line.strip()
 
 
-def describe_no_index(library: str | None) -> str:
-    """Say how to build the missing index; library is the one --library named, if it did."""
+def describe_nothing_to_search(payload: dict, library: str | None) -> str | None:
+    """Say why a question was not run and what to do, or return None when it was run.
+
+    library is the one --library named, if it did.
+    """
     command = f'pdf-research-rebuild --library "{library}"' if library else "pdf-research-rebuild"
-    return f"There is no index for these settings yet. Build it with {command}, then ask again."
+    if query_client.found_no_index(payload):
+        return f"There is no index for these settings yet. Build it with {command}, then ask again."
+    if query_client.found_every_pdf_failed(payload):
+        return f"{payload['error']} To try again and see which PDFs fail, run {command}."
+    return None
 
 
 def main() -> int:
@@ -133,10 +140,11 @@ def main() -> int:
             elif result.stdout.strip():
                 print(result.stdout.strip())
             continue
-        if query_client.found_no_index(payload):
+        not_run = describe_nothing_to_search(payload, args.library)
+        if not_run:
             # The question was not run, so it is not counted.
             asked -= 1
-            print(f"\n{describe_no_index(args.library)}")
+            print(f"\n{not_run}")
             continue
         # A failed question also says what it spent before failing.
         cost = payload.get("cost") or 0.0

@@ -307,6 +307,28 @@ def test_main_says_how_to_build_the_index_when_there_is_none_and_counts_no_quest
     ]
 
 
+@pytest.mark.parametrize(
+    ("argv", "command"),
+    [
+        (["pdf-research"], "pdf-research-rebuild"),
+        (["pdf-research", "--library", "Module 2"], 'pdf-research-rebuild --library "Module 2"'),
+    ],
+)
+def test_main_says_when_every_pdf_failed_to_index_and_counts_no_question(query_papers_module, argv, command):
+    reply = {"ok": False, "error_type": "EveryPdfFailedError", "error": "All 3 PDFs failed.", "cost": 0.0}
+    result = SimpleNamespace(returncode=0, stdout=json.dumps(reply), stderr="")
+
+    with mock.patch.object(sys, "argv", argv), \
+            mock.patch("builtins.input", side_effect=["question", "quit"]), \
+            mock.patch.object(query_papers_module.query_client, "run", return_value=result), \
+            mock.patch("builtins.print") as print_mock:
+        query_papers_module.main()
+
+    assert print_mock.call_args_list == [
+        mock.call(f"\nAll 3 PDFs failed. To try again and see which PDFs fail, run {command}.")
+    ]
+
+
 def test_main_still_counts_the_questions_answered_before_one_with_no_index(query_papers_module):
     with mock.patch("builtins.input", side_effect=["one", "two", "quit"]), \
             mock.patch.object(query_papers_module.query_client, "run", side_effect=[_ok_result("First", 0.0012), NO_INDEX]), \

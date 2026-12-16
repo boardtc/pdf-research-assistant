@@ -24,7 +24,7 @@ from paperqa.agents.main import run_agent
 from paperqa.utils import run_or_ensure
 
 from pdf_research_assistant import quote_check, rate_profiles, saved_answers, settings_groups
-from pdf_research_assistant.bootstrap import build_settings
+from pdf_research_assistant.bootstrap import build_settings, count_when_every_pdf_failed, get_active_index_dir
 
 
 def serialize_media(media) -> dict:
@@ -195,6 +195,14 @@ def question_cost(session_cost: float | None, tracked_cost: float | None) -> flo
     return max(session_cost or 0.0, tracked_cost or 0.0)
 
 
+class EveryPdfFailedError(RuntimeError):
+    """The index lists only PDFs that failed to index. query_client.EVERY_PDF_FAILED_ERROR is this class's name."""
+
+    def __init__(self, count: int):
+        pdfs = "The only PDF" if count == 1 else f"All {count} PDFs"
+        super().__init__(f"{pdfs} in the index failed to index, so there is nothing to search.")
+
+
 def run_query_payload(question: str, one_off: dict | None = None) -> dict:
     """Run one PaperQA query, keep its answer for searching later, and return a serializable payload.
 
@@ -212,6 +220,10 @@ def run_query_payload(question: str, one_off: dict | None = None) -> dict:
         # Search the index as it is. Left on, PaperQA scans the PDF folder before every question and indexes
         # any new PDF there and then; Rebuild the index does that instead, and the page says when it is needed.
         settings.agent.rebuild_index = False
+        failed = count_when_every_pdf_failed(get_active_index_dir(settings))
+        if failed:
+            # PaperQA would still call the answer model, only to say that it has no papers (#219).
+            raise EveryPdfFailedError(failed)
         # Pictures make each request weigh a lot against the rate limit, so let requests wait their turn
         # for as long as the question may run.
         rate_profiles.allow_limiter_wait(settings.agent.timeout)

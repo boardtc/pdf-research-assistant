@@ -807,6 +807,29 @@ def test_get_index_entries_skips_unreadable_index_files(bootstrap_module, worksp
     assert bootstrap_module.get_index_entries(index_dir) == {"a.pdf"}
 
 
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ({"a.pdf": "ERROR", "sub/b.pdf": "ERROR"}, 2),
+        ({"a.pdf": "ERROR", "b.pdf": "ok"}, 0),
+        ({"a.pdf": "ok"}, 0),
+        ({}, 0),
+    ],
+)
+def test_count_when_every_pdf_failed_is_zero_unless_the_index_holds_only_failures(
+    bootstrap_module, workspace_tmp_path, entries, expected
+):
+    index_dir = workspace_tmp_path / "pqa_index_1"
+    index_dir.mkdir()
+    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+
+    assert bootstrap_module.count_when_every_pdf_failed(index_dir) == expected
+
+
+def test_count_when_every_pdf_failed_is_zero_when_there_is_no_index(bootstrap_module, workspace_tmp_path):
+    assert bootstrap_module.count_when_every_pdf_failed(workspace_tmp_path / "missing") == 0
+
+
 def test_get_index_entries_is_empty_when_there_is_no_index(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.get_index_entries(workspace_tmp_path / "missing") == set()
 

@@ -19,6 +19,8 @@ HELPER = Path(__file__).with_name("query_once.py")
 WAIT_FLAG = "--wait"
 # What PaperQA raises for a question when the index for the settings in use lists no PDFs (get_directory_index).
 NO_INDEX_ERROR = re.compile(r"Index \S+ was empty, please rebuild it\.")
+# The error type query_once.py reports when every PDF in the index failed to index.
+EVERY_PDF_FAILED_ERROR = "EveryPdfFailedError"
 
 # Several browser sessions share one app process, so only one of them may take the spare at a time.
 _lock = threading.Lock()
@@ -68,6 +70,11 @@ def take_process() -> subprocess.Popen:
 def found_no_index(payload: dict) -> bool:
     """Return whether a question's reply says it was not run because there is no index for the settings in use."""
     return not payload.get("ok") and bool(NO_INDEX_ERROR.fullmatch(payload.get("error") or ""))
+
+
+def found_every_pdf_failed(payload: dict) -> bool:
+    """Return whether a question's reply says it was not run because every PDF in the index failed to index."""
+    return payload.get("error_type") == EVERY_PDF_FAILED_ERROR
 
 
 def run(question: str, one_off: dict | None = None) -> subprocess.CompletedProcess:

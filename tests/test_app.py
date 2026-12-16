@@ -1356,12 +1356,12 @@ NO_INDEX_RESULT = SimpleNamespace(
 )
 
 
-def _ask_without_an_index(**page):
-    """Ask a question while the index is empty; return the page and the reply kept in the chat."""
+def _ask_without_an_index(result=NO_INDEX_RESULT, **page):
+    """Ask a question while the index holds nothing to search; return the page and the reply kept in the chat."""
     with imported_pdf_research_assistant(
         app_state={"history": [], "total_cost": 0.5, "query_count": 3},
         chat_input_value="What is new?",
-        subprocess_result=NO_INDEX_RESULT,
+        subprocess_result=result,
         indexed_count=0,
         **page,
     ) as module:
@@ -1386,6 +1386,30 @@ def test_a_question_with_no_index_says_to_rebuild_and_is_not_counted():
     assert mock.call("Cost: $0.0000") not in module.st.caption.call_args_list
     module.st.code.assert_not_called()
     module.st.rerun.assert_called_once_with()
+
+
+EVERY_PDF_FAILED_RESULT = SimpleNamespace(
+    returncode=0,
+    stdout=json.dumps({"ok": False, "error_type": "EveryPdfFailedError", "error": "All 2 PDFs failed.", "cost": 0.0}),
+    stderr="",
+)
+
+
+@pytest.mark.parametrize("folder", [{}, {"files_in_scope": set()}])
+def test_a_question_when_every_pdf_failed_points_to_the_failed_pdfs_and_is_not_counted(folder):
+    module, history = _ask_without_an_index(EVERY_PDF_FAILED_RESULT, failed_files=["a.pdf", "b.pdf"], **folder)
+
+    assert history == [
+        {"role": "user", "content": "What is new?"},
+        {
+            "role": "assistant",
+            "id": 1,
+            "content": "All 2 PDFs failed. See **Show failed PDFs** at the top of the page.",
+        },
+    ]
+    # The list the reply points to is on the page, whether or not a rebuild is offered.
+    module.st.expander.assert_any_call("Show failed PDFs")
+    assert (module.st.session_state.total_cost, module.st.session_state.query_count) == (0.5, 3)
 
 
 @pytest.mark.parametrize("case", ["folder missing", "no listed PDF in the folder", "no PDFs and no paper list"])
@@ -2587,8 +2611,10 @@ def test_run_query_subprocess_tells_an_empty_index_from_other_failures(pdf_resea
     module = pdf_research_assistant_module
     failed = SimpleNamespace(returncode=0, stdout=json.dumps({"ok": False, "error": "boom", "cost": 0.1}), stderr="")
 
-    with mock.patch.object(module.query_client, "run", side_effect=[NO_INDEX_RESULT, failed]):
+    with mock.patch.object(module.query_client, "run", side_effect=[NO_INDEX_RESULT, EVERY_PDF_FAILED_RESULT, failed]):
         with pytest.raises(module.NoIndexError):
+            module.run_query_subprocess("Q")
+        with pytest.raises(module.EveryPdfFailedError, match="All 2 PDFs failed."):
             module.run_query_subprocess("Q")
         with pytest.raises(module.QueryFailedError, match="Error: boom"):
             module.run_query_subprocess("Q")

@@ -18,7 +18,14 @@ from paperqa.settings import Settings
 from tantivy import Document
 from tenacity import stop_after_attempt
 
-from pdf_research_assistant import index_record, libraries, local_llm, rebuild_client, rebuild_estimate
+from pdf_research_assistant import (
+    identical_pdfs,
+    index_record,
+    libraries,
+    local_llm,
+    rebuild_client,
+    rebuild_estimate,
+)
 from pdf_research_assistant.bootstrap import (
     FAILED_DOCUMENT_ADD_ID,
     FIRST_LIBRARY,
@@ -479,14 +486,26 @@ async def rebuild_counting_costs(files: list[str] = (), before=None) -> None:
         report_costs(counter.costs, counter.usage, estimate_started(list(files), before))
 
 
+def print_anyway(line: str) -> None:
+    """Print a line naming PDFs, escaping the characters of a name that the terminal's encoding does not have, so
+    such a name never stops a rebuild."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(line.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
 def print_estimate():
-    """Print the rough cost and time of indexing the PDFs that are not in the index yet, and return those PDFs and
-    the estimate. Makes no paid calls."""
+    """Print the rough cost and time of indexing the PDFs that are not in the index yet, and the identical PDFs in
+    the library, and return the PDFs to index and the estimate. Makes no paid calls."""
     files = get_files_to_index(get_active_index_dir())
-    result = rebuild_estimate.estimate_files(settings, PAPER_DIR, files, local=bool(local_llm.load_config()))
+    result = rebuild_estimate.estimate_files(
+        settings, PAPER_DIR, files, local=bool(local_llm.load_config()), in_scope=get_files_in_scope(PAPER_DIR)
+    )
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):
         print(f"- {line}")
+    if result.identical:
+        for line in identical_pdfs.describe(result.identical, paper_list=bool(get_allowed_paths())):
+            print_anyway(line)
     return files, result
 
 

@@ -42,6 +42,7 @@ The modules in `src/pdf_research_assistant/`:
 | `rebuild.py` | The `pdf-research-rebuild` command, also run by the app's rebuild button |
 | `rebuild_client.py` | Starts a rebuild from the app and follows its progress |
 | `rebuild_estimate.py` | The rough cost and time of a rebuild, from a quick local read of the PDFs still to index |
+| `identical_pdfs.py` | Finds PDFs that are byte-identical copies of one another, for the rebuild estimate |
 | `bootstrap.py` | Reads `.env`, finds the PDFs and the index of the library in use, and builds the PaperQA settings everything else uses |
 | `libraries.py` | Libraries in `libraries.json`: adding, removing and switching, and each library's index folder |
 | `paper_list.py` | Hands PaperQA the paper list's rows when it indexes PDFs, keyed by each path as PaperQA looks it up (with backslashes on Windows) and keeping each row's citation as written |
@@ -115,6 +116,7 @@ These are created as you use the app. The ones in the project folder are ignored
 | `rebuild.stop` | the library's index folder | Written by **Stop rebuild** to ask a running rebuild to stop |
 | `rebuild.cost.json` | the library's index folder | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
 | `page_counts.json` | the library's index folder | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
+| `pdf_hashes.json` | the library's index folder | The SHA-256 hash of each PDF that shares its size with another, with its size and modification time, so the next search for identical PDFs need not read it again |
 | `answers/` | the library's index folder | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 
 ## Windows notes

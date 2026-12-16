@@ -18,6 +18,7 @@ from pdf_research_assistant import (
     estimate,
     exhaustive_client,
     grounding_modes,
+    identical_pdfs,
     index_names,
     index_record,
     libraries,
@@ -1184,6 +1185,7 @@ def get_rebuild_estimate(settings, active_index_dir: Path) -> rebuild_estimate.R
         bootstrap.PAPER_DIR,
         bootstrap.get_files_to_index(active_index_dir),
         local=bool(local_llm.load_config()),
+        in_scope=bootstrap.get_files_in_scope(bootstrap.PAPER_DIR),
     )
     st.session_state[REBUILD_ESTIMATE_STATE] = (str(active_index_dir), estimate)
     return estimate
@@ -1202,18 +1204,43 @@ def request_rebuild() -> None:
     st.rerun()
 
 
+def render_identical_pdfs(identical: identical_pdfs.IdenticalPdfs | None, paper_list: bool) -> None:
+    """Warn about the PDFs that are copies of one another, and list them. Draws nothing when there are none."""
+    if not identical:
+        return
+    copies = identical_pdfs.describe_copies(identical, paper_list)
+    if copies:
+        (st.warning if identical.paid else st.info)(copies)
+        count = len(identical.groups)
+        with st.expander(f"Show the identical PDFs ({count} {'group' if count == 1 else 'groups'})"):
+            for number, group in enumerate(identical.groups, start=1):
+                st.markdown(f"**Group {number}**")
+                for label, files in (
+                    (identical_pdfs.TO_INDEX_LABEL, group.to_index),
+                    (identical_pdfs.INDEXED_LABEL, group.indexed),
+                ):
+                    if files:
+                        st.caption(label)
+                        st.code("\n".join(identical_pdfs.shown_paths(files)), language=None)
+    not_compared = identical_pdfs.describe_not_compared(identical)
+    if not_compared:
+        st.caption(not_compared)
+
+
 def render_rebuild_pending(settings, active_index_dir: Path, manifest_count: int, indexed_count: int) -> None:
     """Show what the rebuild involves and start it only when the user confirms."""
     pdf_count = manifest_count or rebuild_client.count_pdfs(bootstrap.PAPER_DIR, bootstrap.saved_scope()[1])
     st.markdown(f"**{REBUILD_LABEL}**")
+    estimate = get_rebuild_estimate(settings, active_index_dir)
     plan = describe_rebuild_plan(
         active_index_dir,
         pdf_count,
         indexed_count,
-        get_rebuild_estimate(settings, active_index_dir),
+        estimate,
         index_names.get_name(active_index_dir),
     )
     st.markdown("\n".join(f"- {line}" for line in plan))
+    render_identical_pdfs(estimate.identical, paper_list=bool(bootstrap.get_allowed_paths()))
     if st.button(REBUILD_CONFIRM_LABEL, key="rebuild_confirm"):
         rebuild_client.start(active_index_dir, pdf_count)
         end_rebuild_pending()

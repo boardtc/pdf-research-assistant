@@ -668,6 +668,30 @@ def test_an_unknown_library_lists_the_libraries_and_exits_with_an_error(cli_with
     cli_with_libraries.prepare.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (["--libary", "Course B"], "--libary Course B"),
+        (["--exhuastive"], "--exhuastive"),
+        (["--list-libraries", "--estimate"], "--estimate"),
+        (["What is feedback?"], "What is feedback?"),
+    ],
+)
+def test_an_argument_it_does_not_know_stops_it_before_a_question(cli_with_libraries, capsys, argv, named):
+    """#227: a mistyped option was ignored, so a paid question could go to the wrong library."""
+    with mock.patch.object(sys, "argv", ["pdf-research", *argv]), mock.patch("builtins.input") as input_mock:
+        with pytest.raises(SystemExit) as stopped:
+            cli_with_libraries.module.main()
+
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.startswith("usage: pdf-research")
+    assert f"unrecognized arguments: {named}" in output.err
+    input_mock.assert_not_called()
+    cli_with_libraries.prepare.assert_not_called()
+
+
 def test_list_libraries_prints_the_list_and_asks_nothing(cli_with_libraries):
     exit_code, printed = _run_cli(cli_with_libraries, ["--list-libraries"], inputs=())
 

@@ -1948,6 +1948,42 @@ def test_rebuild_unknown_library_lists_the_libraries_and_exits_with_an_error(reb
     fake.asyncio_run.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (["--estimate"], "--estimate"),
+        (["--libary", "Course B"], "--libary Course B"),
+        (["--library", "Course B", "--estimate"], "--estimate"),
+        (["Course B"], "Course B"),
+    ],
+)
+def test_rebuild_stops_at_an_argument_it_does_not_know(rebuild_with_libraries, capsys, argv, named):
+    """#227: a mistyped option was ignored, and the paid rebuild started anyway."""
+    fake = rebuild_with_libraries
+
+    with pytest.raises(SystemExit) as stopped:
+        fake.module.main(argv)
+
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.startswith("usage: pdf-research-rebuild")
+    assert f"unrecognized arguments: {named}" in output.err
+    fake.module.use_library.assert_not_called()
+    fake.module.print_estimate.assert_not_called()
+    fake.asyncio_run.assert_not_called()
+
+
+def test_rebuild_reads_its_arguments_from_the_command_line(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+
+    with mock.patch.object(sys, "argv", ["pdf-research-rebuild", "--library", "Course B"]):
+        exit_code, printed = _rebuild(fake, None)
+
+    assert exit_code == 0
+    assert printed[0] == "Library: Course B"
+
+
 # A PDF folder that does not exist or cannot be reached (#188). PaperQA would index nothing, and remove every PDF
 # from an index it already has.
 

@@ -768,8 +768,8 @@ def main(argv: list[str] | None = None) -> int:
     """Run the async rebuild workflow from console-script entry points, with the estimate before it and the cost after."""
     parser = argparse.ArgumentParser(prog="pdf-research-rebuild", allow_abbrev=False)
     parser.add_argument("--library")
-    # Arguments it doesn't know are ignored, as before --library existed.
-    args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)[0]
+    # An argument it doesn't know stops it here, before anything is paid for (#227).
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         library = choose_library(args.library)
     except ValueError as exc:

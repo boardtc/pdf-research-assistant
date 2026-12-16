@@ -51,12 +51,12 @@ def run_exhaustive_question(question: str) -> None:
 
 
 def read_arguments(argv: list[str]) -> argparse.Namespace:
-    # Arguments it doesn't know are ignored, as before --library existed.
+    # An argument it doesn't know stops it here, before anything is paid for (#227).
     parser = argparse.ArgumentParser(prog="pdf-research", allow_abbrev=False)
     parser.add_argument("--exhaustive", action="store_true")
     parser.add_argument("--library")
     parser.add_argument("--list-libraries", action="store_true")
-    return parser.parse_known_args(argv)[0]
+    return parser.parse_args(argv)
 
 
 def choose_library(args: argparse.Namespace) -> int | None:

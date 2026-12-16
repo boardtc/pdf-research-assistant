@@ -18,7 +18,7 @@ Each setting starts with a short list: the PaperQA setting it changes, its value
 The sidebar has two groups of settings. The two groups are defined in `src/pdf_research_assistant/settings_groups.py`.
 
 - **Applies to your next question**: the search mode, the quality preset, the passages gathered and most sources in the answer, the answer length, the answer template, the grounding mode, the before-answer prompt, the speed limits, the one-off settings panel and the local LLM setup. Change these whenever you like; the index is not rebuilt.
-- **Needs an index rebuild**: the library and index settings: the PDF folder, embedding model, PDF reader, chunk size and overlap, whole-page pictures, and images and tables. Each is marked `Needs rebuild`, because changing any of them means every PDF has to be indexed again. This group matches the settings PaperQA uses to name an index.
+- **Needs an index rebuild**: the library and index settings: the PDF folder, embedding model, PDF reader, chunk size and overlap, whole-page pictures, and images and tables. Each is marked `Needs rebuild`, because changing any of them means every PDF has to be indexed again (except a PDF folder that has only [moved](#when-the-pdf-folder-moves)). This group matches the settings PaperQA uses to name an index.
 
 A changed answer setting is saved straight away in `saved_settings.json` in the project folder, which Git ignores, and applies to the next question in the app and the CLI. **Go back to the default settings** removes every saved choice. The library and index settings and the scope are saved there too, but only when you click their save button.
 
@@ -225,7 +225,7 @@ Pictures make questions slower as well as dearer: see [Speed limits](#speed-limi
 
 ### Settings you cannot change
 
-The PDF folder (`PAPER_DIR` in `.env`), the PDF reader and whether the index keeps full folder paths are shown in **Library and index settings** but cannot be changed there. They are part of PaperQA's index name, so they are listed with the others.
+The PDF folder (`PAPER_DIR` in `.env`), the PDF reader and whether the index keeps full folder paths are shown in **Library and index settings** but cannot be changed there. They are part of PaperQA's index name, so they are listed with the others. The PDF folder is the exception to the rule above: a folder that has only [moved](#when-the-pdf-folder-moves) keeps its index.
 
 ## Libraries
 
@@ -241,6 +241,22 @@ Every PDF in a library's PDF folder and in all of its subfolders, at any depth, 
 **Add library** asks for a name, a PDF folder and an optional paper list, and switches to the new library. A name another library has (ignoring capitals), a name with `< > : " / \ | ? *`, a folder that doesn't exist or a paper list that doesn't exist is refused. **Remove library** takes the library in use off the list after a confirm step and switches to the first one left. It never deletes PDFs or index files, and adding it again with the same name and PDF folder uses its index again. The last library can't be removed.
 
 Each library has its own index folder: `INDEX_DIR` for the first, so its existing index is used as it is, and `INDEX_DIR/libraries/<name>/` for the others. Building one library's index never adds PDFs to or removes them from another's. This matters because PaperQA doesn't name an index after its paper list: with one shared folder, switching paper lists would remove PDFs from the index on its next build. The answer settings, the library and index settings and the scope are shared by every library. Libraries are kept in `libraries.json` ([Files the app writes](internals.md#files-the-app-writes)).
+
+### When the PDF folder moves
+
+Moving a library's PDF folder, such as to another drive or computer, or renaming a folder above it, keeps the index: nothing is indexed again and nothing is paid. Move the whole folder, so each PDF keeps its path inside it, then tell the app where it is:
+
+- **With only the `.env` setup** (there is no `libraries.json`): change `PAPER_DIR` in `.env` and restart the app.
+- **With several libraries**: close the app, correct the library's `paper_dir` in `libraries.json` (and `paper_list`, if the list moved too), and start it again. In that file each `\` in a path is written `\\`.
+
+If the index folder moves as well, change `INDEX_DIR` in `.env`, and each library's `index_dir` in `libraries.json`.
+
+The app tells a moved folder from a different set of PDFs by looking for the PDFs the index holds:
+
+- **More than half are in the new folder, at the same paths inside it**: the folder has moved, and the library keeps its index. If some are missing, the page says how many PDFs in the index are no longer in scope. Questions still search them, and the next rebuild removes them, so put them back first if you want to keep them. `pdf-research-rebuild` names them before its estimate.
+- **Half or fewer are there**: it is a different set of PDFs, so it gets a new, empty index when you rebuild. The old index isn't touched, and is used again if you point the library back at its old folder. The page warns that the PDF folder no longer matches the index. A synced folder that is still downloading can look like this at first; wait until the PDFs are there and reload the page before you rebuild.
+
+Only names and paths are compared, not what is in the PDFs. To keep two sets of PDFs apart, give each its own library.
 
 ## Which PDFs are searched
 
@@ -324,6 +340,8 @@ To back presets up or use them on another computer, open **Import or export rese
 ### Index name
 
 Under the title, the page names the active index and the paper list in use. PaperQA names each index folder after a hash of its library and index settings, such as `pqa_index_1a2b...`, so to tell indexes apart, open **Active index details**, type a name in **Index name** and click **Save name**. The page then shows that name instead of the folder name: in the active index line, in the warning about changed settings, in the rebuild confirm step and in each answer's `Show settings used`. The folder name stays beside it, and the full folder path stays in **Active index details**. Names are saved to `index_names.json` in `INDEX_DIR`, keyed by folder name, so a name survives a restart and stays with its index: change a library or index setting and the page shows the other index's name, or its folder if it has none; put the setting back and the old name returns. Save an empty name to go back to the folder name. Two indexes cannot share a name.
+
+PaperQA's hash includes the PDF folder's full path, so a moved folder would get a new, empty index. The app avoids that by naming a library's indexes after the folder they were first built from, and giving PaperQA that name (`agent.index.name`). Every index of the library, for any index settings, is then still found after a move, with its friendly name. No index file is renamed or copied. Changing an index setting still starts a new index, and changing it back still finds the old one. The folder is kept in `index_folders.json` in `INDEX_DIR`. See [When the PDF folder moves](#when-the-pdf-folder-moves).
 
 ### Rebuild the index
 

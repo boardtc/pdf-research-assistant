@@ -257,3 +257,110 @@ def test_a_rebuild_result_stays_until_dismissed_and_only_shows_for_its_own_libra
     other_tab.run()
     assert not other_tab.exception
     assert finished not in texts(other_tab)
+
+
+def move_library(two_libraries, monkeypatch, files: list[str]) -> Path:
+    """Build library A's index of two PDFs the way a version from before #203 left it, then point the first library
+    at a new folder holding these files."""
+    from pdf_research_assistant import index_folders, index_record
+
+    root, first_index = two_libraries["root"], two_libraries["first_index"]
+    old = root / "course a"
+    (old / "a2.pdf").write_bytes(b"%PDF-1.4")
+    write_index(first_index, {"a.pdf": "a1", "a2.pdf": "a2"})
+    index_record.remember(two_libraries["bootstrap"].build_settings(), first_index)
+    (first_index.parent / index_folders.FOLDERS_FILE).unlink(missing_ok=True)
+    shutil.rmtree(old)
+    new = root / "another drive" / "course a"
+    new.mkdir(parents=True)
+    for name in files:
+        (new / name).write_bytes(b"%PDF-1.4")
+    monkeypatch.setenv("PAPER_DIR", str(new))
+    sys.modules.pop("pdf_research_assistant.bootstrap", None)
+    two_libraries["bootstrap"] = importlib.import_module("pdf_research_assistant.bootstrap")
+    return new
+
+
+def test_the_page_is_unchanged_after_the_pdf_folder_moves(two_libraries, monkeypatch):
+    before = (two_libraries["first_index"] / "files.zip").parent.name
+    new = move_library(two_libraries, monkeypatch, ["a.pdf", "a2.pdf"])
+
+    page = open_page()
+
+    shown = texts(page)
+    assert "Index available for 2 PDFs in the PDF folder." in shown
+    assert f"Active index: `{before}`" in shown
+    assert str(new) in shown
+    assert "not in the index yet" not in shown and "no longer match the index" not in shown
+    assert not any(button.label == "Rebuild the index" for button in page.main.button)
+
+
+def test_every_part_of_the_app_uses_the_same_index_after_a_move(two_libraries, monkeypatch):
+    move_library(two_libraries, monkeypatch, ["a.pdf", "a2.pdf"])
+    names = ("rebuild", "exhaustive", "query_once")
+    for name in names:
+        sys.modules.pop(f"pdf_research_assistant.{name}", None)
+    rebuild, exhaustive, query_once = (importlib.import_module(f"pdf_research_assistant.{name}") for name in names)
+    searched = {}
+
+    async def fake_run_agent(_docs, _question, settings, **_kwargs):
+        from paperqa.agents.search import get_directory_index
+
+        # What a question does: PaperQA opens the index without building it.
+        searched["index"] = (await get_directory_index(settings=settings, build=False)).index_name
+        raise RuntimeError("no paid call")
+
+    monkeypatch.setattr(query_once, "run_agent", fake_run_agent)
+    try:
+        assert query_once.run_query_payload("q")["error"] == "no paid call"
+        assert rebuild.get_active_index_dir() == two_libraries["first_index"]
+        assert (
+            exhaustive.bootstrap.get_active_index_dir(exhaustive.build_exhaustive_settings())
+            == two_libraries["first_index"]
+        )
+    finally:
+        for name in names:
+            sys.modules.pop(f"pdf_research_assistant.{name}", None)
+    assert searched["index"] == two_libraries["first_index"].name
+
+
+def test_a_folder_with_different_pdfs_leaves_the_old_index_alone(two_libraries, monkeypatch):
+    move_library(two_libraries, monkeypatch, ["x.pdf"])
+    before = (two_libraries["first_index"] / "files.zip").read_bytes()
+
+    page = open_page()
+
+    shown = texts(page)
+    assert "Index not found" in shown
+    assert "no longer match the index" in shown and "- PDF folder: was" in shown
+    assert two_libraries["bootstrap"].get_active_index_dir() != two_libraries["first_index"]
+    assert (two_libraries["first_index"] / "files.zip").read_bytes() == before
+
+
+def test_a_moved_folder_missing_some_pdfs_keeps_the_index_and_says_so_before_a_rebuild(two_libraries, monkeypatch):
+    first_index = two_libraries["first_index"]
+    new = move_library(two_libraries, monkeypatch, ["a.pdf", "a2.pdf"])
+    write_index(first_index, {"a.pdf": "a1", "a2.pdf": "a2", "a3.pdf": "a3"})
+    assert sorted(path.name for path in new.iterdir()) == ["a.pdf", "a2.pdf"]
+
+    page = open_page()
+
+    assert two_libraries["bootstrap"].get_active_index_dir() == first_index
+    assert "1 PDF in the index is no longer in scope" in texts(page)
+
+
+def test_an_index_setting_changed_after_a_move_starts_a_new_index_and_back_finds_the_old_one(two_libraries, monkeypatch):
+    from pdf_research_assistant import saved_settings
+
+    move_library(two_libraries, monkeypatch, ["a.pdf", "a2.pdf"])
+    saved_settings.save_value("chunk_chars", 3000)
+    page = open_page()
+
+    shown = texts(page)
+    assert "Index not found" in shown and "- Chunk size (characters): was `5000`, now `3000`" in shown
+    # The folder moved, but that is not why the index is not used.
+    assert "- PDF folder: was" not in shown
+
+    saved_settings.save_value("chunk_chars", 5000)
+    page.run()
+    assert "Index available for 2 PDFs in the PDF folder." in texts(page)

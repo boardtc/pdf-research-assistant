@@ -15,7 +15,14 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum
 
-from pdf_research_assistant import answer_templates, grounding_modes, prompt_hooks, quality_presets, rate_profiles
+from pdf_research_assistant import (
+    answer_templates,
+    grounding_modes,
+    index_folders,
+    prompt_hooks,
+    quality_presets,
+    rate_profiles,
+)
 
 
 @dataclass(frozen=True)
@@ -301,7 +308,10 @@ REINDEX_SETTINGS = (
     Setting(
         key="paper_directory",
         label="PDF folder",
-        help="The folder your PDFs are read from. It is set with `PAPER_DIR` in `.env`. Affects indexing only.",
+        help=(
+            "The folder your PDFs are read from. It is set with `PAPER_DIR` in `.env`. If you move the folder, the "
+            "index is kept; a folder with different PDFs gets an index of its own. Affects indexing only."
+        ),
         needs_reindex=True,
         read=lambda settings: settings.agent.index.paper_directory,
     ),
@@ -544,7 +554,7 @@ def record_answer_settings(settings: object, one_off: Iterable[str] = ()) -> dic
     """
     one_off = set(one_off)
     return {
-        "index": settings.get_index_name(),
+        "index": index_folders.active_name(settings),
         "values": [
             {
                 "key": setting.key,

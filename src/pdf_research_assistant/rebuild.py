@@ -18,7 +18,7 @@ from paperqa.settings import Settings
 from tantivy import Document
 from tenacity import stop_after_attempt
 
-from pdf_research_assistant import index_record, libraries, local_llm, rebuild_client, rebuild_estimate
+from pdf_research_assistant import index_folders, index_record, libraries, local_llm, rebuild_client, rebuild_estimate
 from pdf_research_assistant.bootstrap import (
     FAILED_DOCUMENT_ADD_ID,
     FIRST_LIBRARY,
@@ -31,6 +31,7 @@ from pdf_research_assistant.bootstrap import (
     get_files_to_index,
     get_indexed_doc_count,
     get_missing_listed_files,
+    get_out_of_scope_files,
     saved_scope,
     use_library,
 )
@@ -54,6 +55,8 @@ enriching = contextvars.ContextVar("enriching", default=False)
 # The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
 reading_pdf = contextvars.ContextVar("reading_pdf", default=None)
 ESTIMATE_HEADING = "Rough estimate before starting:"
+# PDFs named before it says how many more there are.
+REMOVED_NAMES_SHOWN = 5
 NOTHING_CHANGED_NOTE = "Nothing was indexed, and nothing was removed from the index."
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
@@ -257,8 +260,8 @@ def summarize_exception_messages(error: BaseException) -> list[str]:
 
 
 def get_active_index_dir() -> Path:
-    """Return the active PaperQA index directory for the current settings hash."""
-    return Path(settings.agent.index.index_directory) / settings.get_index_name()
+    """Return the folder of the index PaperQA uses with the current settings."""
+    return Path(settings.agent.index.index_directory) / index_folders.active_name(settings)
 
 
 def clear_failed_documents_from_active_index(index_dir: Path) -> int:
@@ -479,10 +482,29 @@ async def rebuild_counting_costs(files: list[str] = (), before=None) -> None:
         report_costs(counter.costs, counter.usage, estimate_started(list(files), before))
 
 
+def describe_removed(files: list[str]) -> str | None:
+    """Say which PDFs this rebuild will take out of the index, or return None when there are none."""
+    if not files:
+        return None
+    are = "1 PDF in the index is" if len(files) == 1 else f"{len(files)} PDFs in the index are"
+    names = ", ".join(files[:REMOVED_NAMES_SHOWN])
+    hidden = len(files) - REMOVED_NAMES_SHOWN
+    return (
+        f"{are} no longer in the PDF folder or in scope, so this rebuild removes "
+        f"{'it' if len(files) == 1 else 'them'} from the index: {names}" + (f" and {hidden} more" if hidden > 0 else "")
+    )
+
+
 def print_estimate():
-    """Print the rough cost and time of indexing the PDFs that are not in the index yet, and return those PDFs and
-    the estimate. Makes no paid calls."""
-    files = get_files_to_index(get_active_index_dir())
+    """Print which PDFs the rebuild removes from the index, if any, and the rough cost and time of indexing the ones
+    that are not in it yet, and return the PDFs to index and the estimate. Makes no paid calls."""
+    active_index_dir = get_active_index_dir()
+    # Read once for both lists, as the folder can be on a slow synced drive.
+    in_scope = get_files_in_scope(PAPER_DIR) if PAPER_DIR.exists() else set()
+    removed = describe_removed(get_out_of_scope_files(active_index_dir, files_in_scope=in_scope))
+    if removed:
+        print(removed)
+    files = get_files_to_index(active_index_dir, files_in_scope=in_scope)
     result = rebuild_estimate.estimate_files(settings, PAPER_DIR, files, local=bool(local_llm.load_config()))
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):

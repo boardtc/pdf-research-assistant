@@ -43,6 +43,7 @@ def rebuild_index_module():
     search_module = ModuleType("paperqa.agents.search")
     settings_object = mock.Mock()
     settings_object.agent.index.index_directory = Path("index-root")
+    settings_object.agent.index.name = None
     settings_object.get_index_name.return_value = "active-index"
     settings_object.parsing.multimodal = False
 
@@ -53,6 +54,7 @@ def rebuild_index_module():
     bootstrap_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
     bootstrap_module.get_files_to_index = mock.Mock(return_value=[])
     bootstrap_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
+    bootstrap_module.get_out_of_scope_files = mock.Mock(return_value=[])
     bootstrap_module.saved_scope = mock.Mock(return_value=("manifest", True))
     bootstrap_module.get_missing_listed_files = mock.Mock(return_value=[])
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
@@ -167,6 +169,7 @@ def test_main_retries_previously_failed_documents_from_the_active_index_before_r
     active_index_dir = Path("index-root") / "active-index"
     rebuild_index_module.settings = mock.Mock()
     rebuild_index_module.settings.agent.index.index_directory = Path("index-root")
+    rebuild_index_module.settings.agent.index.name = None
     rebuild_index_module.settings.get_index_name.return_value = "active-index"
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf"})
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[5, 6])
@@ -305,9 +308,56 @@ def test_summarize_exception_messages_flattens_nested_exception_groups_in_order(
 def test_get_active_index_dir_returns_current_settings_index_directory(rebuild_index_module):
     rebuild_index_module.settings = mock.Mock()
     rebuild_index_module.settings.agent.index.index_directory = Path("index-root")
+    rebuild_index_module.settings.agent.index.name = None
     rebuild_index_module.settings.get_index_name.return_value = "active-index"
 
     assert rebuild_index_module.get_active_index_dir() == Path("index-root") / "active-index"
+
+
+def test_get_active_index_dir_uses_the_name_given_to_paperqa(rebuild_index_module):
+    rebuild_index_module.settings.agent.index.name = "kept-index"
+
+    assert rebuild_index_module.get_active_index_dir() == Path("index-root") / "kept-index"
+
+
+def test_describe_removed_is_empty_when_nothing_goes(rebuild_index_module):
+    assert rebuild_index_module.describe_removed([]) is None
+
+
+def test_describe_removed_names_the_pdfs_up_to_a_limit(rebuild_index_module):
+    describe = rebuild_index_module.describe_removed
+
+    assert describe(["a.pdf"]).startswith("1 PDF in the index is no longer in the PDF folder or in scope")
+    assert describe(["a.pdf"]).endswith(": a.pdf")
+    assert describe([f"{n}.pdf" for n in range(5)]).endswith(": 0.pdf, 1.pdf, 2.pdf, 3.pdf, 4.pdf")
+    assert describe([f"{n}.pdf" for n in range(7)]).startswith("7 PDFs in the index are no longer")
+    assert describe([f"{n}.pdf" for n in range(7)]).endswith("4.pdf and 2 more")
+
+
+def test_print_estimate_says_first_which_pdfs_the_rebuild_will_remove(rebuild_index_module):
+    module = rebuild_index_module
+    module.PAPER_DIR = Path(__file__).parent
+    module.get_out_of_scope_files = mock.Mock(return_value=["gone.pdf"])
+    with mock.patch.object(module.rebuild_estimate, "estimate_files"), \
+            mock.patch.object(module.rebuild_estimate, "describe", return_value=[]), \
+            mock.patch("builtins.print") as print_mock:
+        module.print_estimate()
+
+    assert print_mock.call_args_list[0] == mock.call(module.describe_removed(["gone.pdf"]))
+    # The folder is read once, for both lists.
+    module.get_files_in_scope.assert_called_once_with(module.PAPER_DIR)
+    in_scope = module.get_files_in_scope.return_value
+    module.get_out_of_scope_files.assert_called_once_with(module.get_active_index_dir(), files_in_scope=in_scope)
+
+
+def test_print_estimate_does_not_read_a_folder_that_has_gone(rebuild_index_module):
+    module = rebuild_index_module
+    module.PAPER_DIR = Path(__file__).parent / "gone"
+    with mock.patch.object(module.rebuild_estimate, "estimate_files"), \
+            mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
+        module.print_estimate()
+
+    module.get_files_in_scope.assert_not_called()
 
 
 def test_clear_failed_documents_from_active_index_returns_zero_when_files_zip_is_missing(
@@ -1203,7 +1253,7 @@ def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild
             with mock.patch("builtins.print") as print_mock:
                 module.print_estimate()
 
-    module.get_files_to_index.assert_called_once_with(module.get_active_index_dir())
+    module.get_files_to_index.assert_called_once_with(module.get_active_index_dir(), files_in_scope=set())
     # Which PDFs PaperQA must read a citation for comes from the paper list PaperQA itself is given.
     estimate_files.assert_called_once_with(module.settings, Path("papers"), ["new.pdf"], local=False)
     assert print_mock.call_args_list == [

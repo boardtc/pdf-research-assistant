@@ -43,7 +43,8 @@ class Library:
             (self.folder / name).unlink()
 
     def move_folder_away(self, *args) -> None:
-        self.folder.rename(self.root / "unplugged")
+        # Windows refuses this while another program has one of the PDFs open, such as a virus scanner.
+        self.module.rebuild_estimate.while_locked(lambda: self.folder.rename(self.root / "unplugged"))
 
     def files(self) -> dict:
         """Return the index's file list, with paths written with forward slashes."""
@@ -515,7 +516,8 @@ def test_an_error_while_the_folder_is_listed_is_put_down_to_the_folder_when_it_h
     code, lines = library.rebuild()
 
     client = library.module.rebuild_client
-    assert code == client.FOLDER_GONE_EXIT_CODE
+    # The lines name the real error if moving the folder failed.
+    assert code == client.FOLDER_GONE_EXIT_CODE, "\n".join(lines)
     assert "ERROR: The device is not ready" in lines
     assert client.describe_folder_gone(library.folder, 2) in lines
 

@@ -50,7 +50,7 @@ from pdf_research_assistant.saved_answers import LOCK_ATTEMPTS, release_writer
 
 settings = build_settings()
 
-# How many PDFs were left unstarted because the app asked this rebuild to stop.
+# How many PDFs the index does not hold were left unstarted because the app asked this rebuild to stop.
 stop_state = {"skipped": 0}
 
 
@@ -95,8 +95,8 @@ NOTHING_BUILT_EXIT_CODES = (rebuild_client.NO_FOLDER_EXIT_CODE, rebuild_client.P
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
 
-class _StopRequested(Exception):
-    """Raised inside a PDF's turn when a stop was asked for before it started."""
+class _StopRequested(BaseException):
+    """Raised when PaperQA is about to read a PDF after a stop was asked for. Not an Exception, as with _PdfGone."""
 
 
 class _FolderGone(Exception):
@@ -193,12 +193,11 @@ def check_before_removing(index_files: dict[str, str]) -> None:
     raise _RemovalStopped
 
 
-class _StopCheckingSemaphore:
-    """Stands in for PaperQA's concurrency limit, and turns a PDF away once a stop was asked for, or once the PDF
-    folder has disappeared.
+class _FolderCheckingSemaphore:
+    """Stands in for PaperQA's concurrency limit, and turns a PDF away once the PDF folder has disappeared.
 
     PaperQA queues every PDF at once and each takes its turn at this limit, so the turn is the moment a PDF
-    starts. A PDF past this point is finished and saved as usual.
+    starts. A stop is checked for later, in mark_started, once PaperQA knows whether the index holds the PDF (#225).
     """
 
     def __init__(self, inner):
@@ -206,9 +205,9 @@ class _StopCheckingSemaphore:
 
     async def __aenter__(self):
         await self._inner.__aenter__()
-        if run_state["folder_gone"] or stop_requested():
+        if run_state["folder_gone"]:
             await self._inner.__aexit__(None, None, None)
-            raise _FolderGone if run_state["folder_gone"] else _StopRequested
+            raise _FolderGone
         return self
 
     async def __aexit__(self, *exc_info):
@@ -219,13 +218,14 @@ def stop_between_pdfs(process_file):
     """Wrap PaperQA's per-PDF step so that no new PDF starts after a stop was asked for or the PDF folder
     disappeared, and so that a PDF that has disappeared is skipped without ending the build.
 
-    Nothing is cancelled or killed: PDFs under way finish, and PaperQA's own closing save of the index runs.
+    Nothing is cancelled or killed: PDFs under way finish, and PaperQA's own closing save of the index runs. A PDF
+    the index already holds has nothing to start, so a stop does not turn it away or count it (#225).
     """
     signature = inspect.signature(process_file)
 
     async def stoppable_process_file(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
-        bound.arguments["semaphore"] = _StopCheckingSemaphore(bound.arguments["semaphore"])
+        bound.arguments["semaphore"] = _FolderCheckingSemaphore(bound.arguments["semaphore"])
         # PaperQA has listed the folder by the time it passes the first PDF here.
         compare_listing()
         try:
@@ -264,10 +264,14 @@ def mark_started(aadd):
 
     A PDF that has disappeared by then is noted and passed over instead (#214), and it too counts only if one of its
     calls was answered.
+
+    Once a stop was asked for, the PDF is turned away before any of it is read.
     """
     signature = inspect.signature(aadd)
 
     async def aadd_and_mark(*args, **kwargs):
+        if stop_requested():
+            raise _StopRequested
         path = signature.bind(*args, **kwargs).arguments["path"]
         pdf = pdf_under_folder(path)
         token = reading_pdf.set(pdf)

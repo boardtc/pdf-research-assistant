@@ -129,7 +129,7 @@ QUESTION_BOX_STYLE = (
     "{ min-height: 9.5rem !important; max-height: 60vh !important; }</style>"
 )
 REBUILD_LOCKED_NOTE ="These cannot be changed while the index is being rebuilt."
-REBUILD_FINISHED_NOTICE = "The index rebuild has finished. This page shows what the index holds now."
+REBUILD_FINISHED_NOTICE = "The index rebuild has finished."
 REBUILD_FAILED_NOTICE = "The index rebuild stopped unexpectedly, so the index may be incomplete."
 REBUILD_NO_FOLDER_NOTICE = (
     "The index rebuild did not start, because the PDF folder could not be found. Nothing was indexed or removed "
@@ -166,6 +166,15 @@ REBUILD_INDEX_STATE_LEFT = (
 )
 REBUILD_INDEX_STATE_UNUSABLE = (
     "The index's file list cannot be read, so the index may be damaged. Rebuild it before asking questions."
+)
+REBUILD_OTHER_INDEX_NOTE = (
+    "This rebuild was of the index {index}. The settings have changed since, so the rest of this page is about "
+    "the index now in use."
+)
+REBUILD_DISMISS_LABEL = "Dismiss"
+REBUILD_DISMISS_HELP = (
+    "Takes this result off the page, in every browser tab. The end of `rebuild.log`, in the library's index folder, "
+    "keeps it until the next rebuild."
 )
 REBUILD_LOG_TITLE = "Show the end of the rebuild log"
 REBUILD_COST_MISSING_NOTE = "The rebuild ended without recording what it cost. Its log may say more."
@@ -390,6 +399,15 @@ LOCAL_LLM_SAVE_HELP = (
     "exhaustive search then use this model for answers. Your index is not rebuilt."
 )
 LOCAL_LLM_CLEAR_HELP = "Forgets the local model details, so answers come from OpenAI again."
+
+
+# Shown in place of an answer when there is no index to search. The second is for a page that offers no rebuild,
+# because the PDF folder is missing or has no PDFs to index; the top of the page then says which.
+NO_INDEX_NOTE = f"There is no index for these settings yet. Click **{REBUILD_LABEL}** first, then ask again."
+NO_INDEX_NO_REBUILD_NOTE = (
+    "There is no index for these settings yet, and one can't be built until the problem shown at the top of the page "
+    "is fixed."
+)
 
 
 def flatten_exception_messages(exc, depth=0):
@@ -725,6 +743,10 @@ class QueryFailedError(RuntimeError):
         self.cost = cost
 
 
+class NoIndexError(RuntimeError):
+    """A question that was not run, at no cost, because there is no index for the settings in use."""
+
+
 def run_query_subprocess(
     question: str, one_off: dict | None = None
 ) -> tuple[str, float, list[dict], dict | None, str | None]:
@@ -740,6 +762,8 @@ def run_query_subprocess(
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Invalid query response.") from exc
+    if query_client.found_no_index(payload):
+        raise NoIndexError(payload["error"])
     if not payload.get("ok"):
         raise QueryFailedError(
             f"{payload.get('error_type', 'Error')}: {payload.get('error', 'Unknown error')}",
@@ -773,8 +797,10 @@ def escape_dollars(text: str) -> str:
     """Stop Streamlit Markdown reading text between two dollar signs as a maths formula.
 
     A dollar sign that is already escaped is left alone, so text kept escaped by an earlier version is not escaped twice.
+    So is one in code formatting on a single line, such as a path, where the backslash would show.
     """
-    return re.sub(r"(?<!\\)\$", r"\\$", text)
+    code = r"(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)"
+    return re.sub(rf"{code}|(?<!\\)\$", lambda match: match[0] if match[1] else r"\$", text)
 
 
 def render_exhaustive_report(report_path: str) -> None:
@@ -839,10 +865,13 @@ def finish_exhaustive_run(run: dict, app_state: dict) -> None:
     summary = exhaustive_client.read_summary(output_dir)
     item = {"role": "assistant", "id": len(st.session_state.history), "contexts": []}
     if summary is None:
-        item |= {"content": exhaustive_client.describe_crash(output_dir), "cost": exhaustive_client.read_saved_cost(output_dir)}
+        item |= {
+            "content": exhaustive_client.describe_crash(output_dir, markdown=True),
+            "cost": exhaustive_client.read_saved_cost(output_dir),
+        }
     else:
         item |= {
-            "content": "\n\n".join(exhaustive_client.describe_result(summary, output_dir)),
+            "content": "\n\n".join(exhaustive_client.describe_result(summary, output_dir, markdown=True)),
             "cost": summary["cost_usd"],
             "report_path": str(output_dir / "report.md"),
         }
@@ -1254,11 +1283,29 @@ def render_rebuild_result(result: dict | None) -> None:
             st.code("\n".join(result["lines"]))
 
 
+def render_kept_rebuild_result(active_index_dir: Path) -> None:
+    """Show how this library's last rebuild ended until the user dismisses it or a new rebuild starts."""
+    result = rebuild_client.get_result(active_index_dir)
+    if not result:
+        return
+    started = result["started"]
+    st.caption(f"Rebuild started on {started.day} {started:%B %Y} at {started:%H:%M}.")
+    index_dir = result["index_dir"]
+    if index_dir != active_index_dir:
+        name = describe_index_name(index_dir.name, index_names.get_name(index_dir))
+        st.info(REBUILD_OTHER_INDEX_NOTE.format(index=name))
+    render_rebuild_result(result)
+    # Keyed by the rebuild, so a click in a tab still showing an earlier result cannot dismiss a later one unseen.
+    if st.button(REBUILD_DISMISS_LABEL, key=f"rebuild_dismiss_{started.isoformat()}", help=REBUILD_DISMISS_HELP):
+        rebuild_client.dismiss_result(result)
+        st.rerun()
+
+
 def render_rebuild(
     settings, active_index_dir: Path, manifest_count: int, indexed_count: int, out_of_date: bool, busy: bool
 ) -> None:
     """Show the rebuild's result, progress or confirm step, or offer a rebuild when the index is out of date."""
-    render_rebuild_result(rebuild_client.take_result())
+    render_kept_rebuild_result(active_index_dir)
     if rebuild_client.get_run():
         render_rebuild_run()
     elif st.session_state.get("rebuild_pending"):
@@ -2401,23 +2448,35 @@ def render_estimate(search_mode: str, one_off: dict) -> None:
 
 
 def describe_query_failure(exc: BaseException) -> str:
+    """Return the error, and the errors grouped under it, if any, that say something else."""
+    top = f"{type(exc).__name__}: {exc}"
+    children = getattr(exc, "exceptions", None) or ()
+    underlying = [line for child in children for line in flatten_exception_messages(child) if line.strip() != top]
+    listed = f"Underlying error(s):\n```\n{chr(10).join(underlying)}\n```\n\n" if underlying else ""
     return (
         "Indexing/search failed.\n\n"
         "Top-level error:\n"
-        f"```\n{type(exc).__name__}: {exc}\n```\n\n"
-        "Underlying error(s):\n"
-        f"```\n{chr(10).join(flatten_exception_messages(exc))}\n```\n\n"
+        f"```\n{top}\n```\n\n"
+        f"{listed}"
         "This usually means one document or a parsing/indexing step failed."
     )
 
 
 def answer_question(
-    question: str, one_off: dict | None = None
-) -> tuple[str, float, list[dict], dict | None, str | None]:
-    """Run one query and show its answer, or its failure; return what to record in the history."""
+    question: str, one_off: dict | None = None, can_rebuild: bool = True
+) -> tuple[str, float | None, list[dict], dict | None, str | None]:
+    """Run one query and show its answer, or its failure; return what to record in the history.
+
+    The cost is None when there was no index, so the question was not run. can_rebuild says whether the page
+    offers a rebuild.
+    """
     with st.spinner("Searching PDFs..."):
         try:
             answer, cost, contexts, recorded_settings, save_error = run_query_subprocess(question, one_off)
+        except NoIndexError:
+            answer = NO_INDEX_NOTE if can_rebuild else NO_INDEX_NO_REBUILD_NOTE
+            st.markdown(answer)
+            return answer, None, [], None, None
         except Exception as exc:
             answer = describe_query_failure(exc)
             # Only a failure reported by the question's own process knows what was spent before it.
@@ -2434,11 +2493,14 @@ def answer_question(
         return answer, cost, contexts, recorded_settings, save_error
 
 
-def submit_question(question: str, app_state: dict, one_off: dict | None = None) -> None:
+def submit_question(
+    question: str, app_state: dict, one_off: dict | None = None, can_rebuild: bool = True
+) -> None:
     """Record a Query-mode question, answer it, and add the answer and its cost to the session.
 
     one_off holds settings changed for this question only. They are used once: afterwards the one-off
-    controls start again, switched off.
+    controls start again, switched off. can_rebuild says whether the page offers a rebuild. A question that was
+    not run, because there is no index, keeps its reply in the chat but is not counted.
     """
     st.session_state.history.append({"role": "user", "content": question})
     sync_persistent_state(app_state)
@@ -2446,22 +2508,18 @@ def submit_question(question: str, app_state: dict, one_off: dict | None = None)
         st.markdown(escape_dollars(question))
 
     with st.chat_message("assistant"):
-        answer, cost, contexts, recorded_settings, save_error = answer_question(question, one_off)
+        answer, cost, contexts, recorded_settings, save_error = answer_question(question, one_off, can_rebuild)
     st.session_state.one_off_round = st.session_state.get("one_off_round", 0) + 1
 
-    item = {
-        "role": "assistant",
-        "id": len(st.session_state.history),
-        "content": answer,
-        "cost": cost,
-        "contexts": contexts,
-        "settings": recorded_settings,
-    }
+    item = {"role": "assistant", "id": len(st.session_state.history), "content": answer}
+    if cost is not None:
+        # render_history draws Copy answer, the sources and the cost only for a reply that has a cost.
+        item |= {"cost": cost, "contexts": contexts, "settings": recorded_settings}
+        st.session_state.total_cost += cost
+        st.session_state.query_count += 1
     if save_error:
         item["save_error"] = save_error
     st.session_state.history.append(item)
-    st.session_state.total_cost += cost
-    st.session_state.query_count += 1
     sync_persistent_state(app_state)
     st.rerun()
 
@@ -2568,7 +2626,7 @@ def main() -> None:
     elif question and search_mode == EXHAUSTIVE_MODE:
         plan_exhaustive_question(question)
     elif question:
-        submit_question(question, app_state, one_off)
+        submit_question(question, app_state, one_off, can_rebuild=not no_rebuild)
 
 
 main()

@@ -296,7 +296,7 @@ def imported_pdf_research_assistant(
                     **(
                         {
                             "get_run": mock.Mock(return_value=None),
-                            "take_result": mock.Mock(return_value=None),
+                            "get_result": mock.Mock(return_value=None),
                             "collect_result": mock.Mock(return_value=None),
                             "start": mock.Mock(),
                             "count_pdfs": mock.Mock(return_value=0),
@@ -542,6 +542,21 @@ def test_escape_dollars_leaves_text_without_dollars_alone(pdf_research_assistant
     assert pdf_research_assistant_module.escape_dollars("No money here") == "No money here"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"Paid $5. Report: `\\pc\c$\runs`", r"Paid \$5. Report: `\\pc\c$\runs`"),
+        ("``a ` $b`` then $5", r"``a ` $b`` then \$5"),
+        ("a stray ` then $5", r"a stray ` then \$5"),
+        (r"\`$5 and $6`", r"\`\$5 and \$6`"),
+        ("`$5\n\n$6`", "`\\$5\n\n\\$6`"),
+    ],
+)
+def test_escape_dollars_leaves_code_formatting_alone(pdf_research_assistant_module, text, expected):
+    # Markdown shows a backslash inside code as typed, so escaping there would change what is shown.
+    assert pdf_research_assistant_module.escape_dollars(text) == expected
+
+
 def test_pending_plan_escapes_dollar_amounts():
     state = _empty_state() | {"exhaustive_pending": {"question": "Cost of $5 and $6?", "plan": READY_PLAN}}
 
@@ -581,6 +596,7 @@ def test_finished_search_records_result_cost_and_report(tmp_path):
     with imported_pdf_research_assistant(app_state=state) as module:
         item = module.st.session_state.history[-1]
         assert "Actual cost" in item["content"]
+        assert f"Report: `{tmp_path / 'report.md'}`" in item["content"]
         assert item["cost"] == 0.5
         assert item["report_path"] == str(tmp_path / "report.md")
         assert module.st.session_state.total_cost == 0.5
@@ -595,6 +611,7 @@ def test_crashed_search_says_so_and_counts_saved_cost(tmp_path):
     with imported_pdf_research_assistant(app_state=state) as module:
         item = module.st.session_state.history[-1]
         assert "stopped unexpectedly" in item["content"]
+        assert f"`{tmp_path}`" in item["content"]
         assert item["cost"] == 0.25
         assert "report_path" not in item
         assert module.st.session_state.exhaustive_run is None
@@ -1321,8 +1338,6 @@ def test_import_question_submission_error_renders_diagnostics_and_still_appends_
             "Indexing/search failed.\n\n"
             "Top-level error:\n"
             "```\nRuntimeError: query failed\n```\n\n"
-            "Underlying error(s):\n"
-            "```\nRuntimeError: query failed\n```\n\n"
             "This usually means one document or a parsing/indexing step failed."
         )
         module.st.caption.assert_any_call("Cost: $0.0000")
@@ -1330,6 +1345,65 @@ def test_import_question_submission_error_renders_diagnostics_and_still_appends_
         assert module.st.session_state.history[1]["role"] == "assistant"
         assert module.st.session_state.history[1]["cost"] == 0.0
         assert module.st.session_state.history[1]["contexts"] == []
+
+
+NO_INDEX_RESULT = SimpleNamespace(
+    returncode=0,
+    stdout=json.dumps(
+        {"ok": False, "error_type": "RuntimeError", "error": "Index pqa_index_1 was empty, please rebuild it.", "cost": 0.0}
+    ),
+    stderr="",
+)
+
+
+def _ask_without_an_index(**page):
+    """Ask a question while the index is empty; return the page and the reply kept in the chat."""
+    with imported_pdf_research_assistant(
+        app_state={"history": [], "total_cost": 0.5, "query_count": 3},
+        chat_input_value="What is new?",
+        subprocess_result=NO_INDEX_RESULT,
+        indexed_count=0,
+        **page,
+    ) as module:
+        module.st.markdown.assert_any_call(module.st.session_state.history[1]["content"])
+        return module, module.st.session_state.history
+
+
+def test_a_question_with_no_index_says_to_rebuild_and_is_not_counted():
+    module, history = _ask_without_an_index()
+
+    assert history == [
+        {"role": "user", "content": "What is new?"},
+        # With no cost, the chat draws no Copy answer button and no cost line under it.
+        {"role": "assistant", "id": 1, "content": module.NO_INDEX_NOTE},
+    ]
+    assert module.NO_INDEX_NOTE == (
+        "There is no index for these settings yet. Click **Rebuild the index** first, then ask again."
+    )
+    assert "rebuild_offer_main" in _button_keys(module)
+    assert (module.st.session_state.total_cost, module.st.session_state.query_count) == (0.5, 3)
+    assert not any("failed" in error for error in _shown_errors(module))
+    assert mock.call("Cost: $0.0000") not in module.st.caption.call_args_list
+    module.st.code.assert_not_called()
+    module.st.rerun.assert_called_once_with()
+
+
+@pytest.mark.parametrize("case", ["folder missing", "no listed PDF in the folder", "no PDFs and no paper list"])
+def test_a_question_with_no_index_does_not_say_to_rebuild_when_no_rebuild_is_offered(case):
+    page = {
+        "folder missing": {"rebuild_patches": _folder_missing()},
+        "no listed PDF in the folder": {"allowed_paths": {"a.pdf"}, "files_in_scope": set()},
+        "no PDFs and no paper list": {"files_in_scope": set()},
+    }[case]
+
+    module, history = _ask_without_an_index(**page)
+
+    assert history[1]["content"] == module.NO_INDEX_NO_REBUILD_NOTE
+    assert module.REBUILD_LABEL not in module.NO_INDEX_NO_REBUILD_NOTE
+    assert "rebuild_offer_main" not in _button_keys(module)
+    # The note points at the top of the page, which must say what is wrong.
+    assert len(_shown_errors(module)) == 1
+    assert module.st.session_state.query_count == 3
 
 
 # Extracted page functions, tested directly. The import tests above cover the page as a whole.
@@ -2473,9 +2547,87 @@ def test_describe_query_failure_includes_the_top_level_and_nested_errors(pdf_res
         "Top-level error:\n"
         "```\nExceptionGroup: group failed (1 sub-exception)\n```\n\n"
         "Underlying error(s):\n"
-        "```\nExceptionGroup: group failed (1 sub-exception)\n  ValueError: bad pdf\n```\n\n"
+        "```\nValueError: bad pdf\n```\n\n"
         "This usually means one document or a parsing/indexing step failed."
     )
+
+
+def test_describe_query_failure_lists_errors_nested_deeper_under_their_group(pdf_research_assistant_module):
+    error = ExceptionGroup("outer", [ExceptionGroup("inner", [ValueError("bad pdf")]), OSError("disk full")])
+
+    assert (
+        "Underlying error(s):\n"
+        "```\nExceptionGroup: inner (1 sub-exception)\n  ValueError: bad pdf\nOSError: disk full\n```\n\n"
+    ) in pdf_research_assistant_module.describe_query_failure(error)
+
+
+def test_describe_query_failure_lists_no_underlying_error_for_a_single_one(pdf_research_assistant_module):
+    assert pdf_research_assistant_module.describe_query_failure(RuntimeError("query failed")) == (
+        "Indexing/search failed.\n\n"
+        "Top-level error:\n"
+        "```\nRuntimeError: query failed\n```\n\n"
+        "This usually means one document or a parsing/indexing step failed."
+    )
+
+
+def test_describe_query_failure_leaves_out_an_underlying_error_that_repeats_the_top_one(pdf_research_assistant_module):
+    class Wrapped(RuntimeError):
+        exceptions = ()
+
+    error = Wrapped("boom")
+    error.exceptions = (Wrapped("boom"), ValueError("bad pdf"))
+
+    message = pdf_research_assistant_module.describe_query_failure(error)
+
+    assert message.count("Wrapped: boom") == 1
+    assert "Underlying error(s):\n```\nValueError: bad pdf\n```" in message
+
+
+def test_run_query_subprocess_tells_an_empty_index_from_other_failures(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    failed = SimpleNamespace(returncode=0, stdout=json.dumps({"ok": False, "error": "boom", "cost": 0.1}), stderr="")
+
+    with mock.patch.object(module.query_client, "run", side_effect=[NO_INDEX_RESULT, failed]):
+        with pytest.raises(module.NoIndexError):
+            module.run_query_subprocess("Q")
+        with pytest.raises(module.QueryFailedError, match="Error: boom"):
+            module.run_query_subprocess("Q")
+
+
+@pytest.mark.parametrize("can_rebuild", [True, False])
+def test_answer_question_returns_no_cost_when_there_is_no_index(pdf_research_assistant_module, can_rebuild):
+    module = pdf_research_assistant_module
+    st = module.st
+    for shown in (st.markdown, st.caption, st.error, st.code, st.button):
+        shown.reset_mock()
+    note = module.NO_INDEX_NOTE if can_rebuild else module.NO_INDEX_NO_REBUILD_NOTE
+
+    with mock.patch.object(module, "run_query_subprocess", side_effect=module.NoIndexError):
+        result = module.answer_question("Q", can_rebuild=can_rebuild)
+
+    assert result == (note, None, [], None, None)
+    st.markdown.assert_called_once_with(note)
+    for unused in (st.caption, st.error, st.code, st.button):
+        unused.assert_not_called()
+
+
+def test_submit_question_keeps_the_reply_but_counts_nothing_when_the_question_was_not_run(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    st = module.st
+    st.session_state.update({"history": [], "total_cost": 1.0, "query_count": 2})
+    st.rerun.reset_mock()
+    saved = {}
+
+    with mock.patch.object(module, "answer_question", return_value=("No index", None, [], None, None)) as answer_question:
+        module.submit_question("Q", saved, can_rebuild=False)
+
+    answer_question.assert_called_once_with("Q", None, False)
+    assert saved == {
+        "history": [{"role": "user", "content": "Q"}, {"role": "assistant", "id": 1, "content": "No index"}],
+        "total_cost": 1.0,
+        "query_count": 2,
+    }
+    st.rerun.assert_called_once_with()
 
 
 def test_answer_question_returns_and_shows_a_successful_answer(pdf_research_assistant_module):
@@ -2597,7 +2749,7 @@ def test_submit_question_records_the_question_answer_and_cost(pdf_research_assis
     ) as answer_question:
         module.submit_question("What is new?", saved, {"evidence_k": 3})
 
-    answer_question.assert_called_once_with("What is new?", {"evidence_k": 3})
+    answer_question.assert_called_once_with("What is new?", {"evidence_k": 3}, True)
     # The one-off settings are used once: their controls start again, switched off, for the next question.
     assert st.session_state.one_off_round == 1
     assert st.chat_message.call_args_list == [mock.call("user"), mock.call("assistant")]
@@ -2633,7 +2785,9 @@ def test_main_sends_a_query_mode_question_to_submit_question(pdf_research_assist
     ):
         module.main()
 
-    submit_question.assert_called_once_with("What is new?", module.get_persistent_app_state(), {"evidence_k": 3})
+    submit_question.assert_called_once_with(
+        "What is new?", module.get_persistent_app_state(), {"evidence_k": 3}, can_rebuild=True
+    )
 
 
 # The rough cost and speed shown before a question is sent.
@@ -4668,10 +4822,79 @@ def test_a_rebuild_that_another_session_saw_finish_draws_the_whole_page_again(pd
     module.st.progress.assert_not_called()
 
 
-def test_a_finished_rebuild_is_reported_with_the_end_of_its_log():
-    result = {"ok": True, "log_path": "index/rebuild.log", "lines": ["Indexed after run: 3", "Failed PDFs: 0"]}
+def _kept_result(**changes):
+    return {
+        "ok": True,
+        "log_path": "index/rebuild.log",
+        "lines": [],
+        "index_dir": Path(r"C:\index\active-shard"),
+        "started": datetime(2026, 1, 2, 9, 5),
+    } | changes
 
-    with imported_pdf_research_assistant(rebuild_patches={"take_result": mock.Mock(return_value=result)}) as module:
+
+# The result stays until it is dismissed or a new rebuild starts (#190).
+
+
+def test_the_page_asks_for_the_result_of_the_library_in_use_and_says_when_its_rebuild_started():
+    get_result = mock.Mock(return_value=_kept_result())
+
+    with imported_pdf_research_assistant(rebuild_patches={"get_result": get_result}) as module:
+        module.st.caption.assert_any_call("Rebuild started on 2 January 2026 at 09:05.")
+        module.st.info.assert_not_called()
+        assert "rebuild_dismiss_2026-01-02T09:05:00" in _button_keys(module)
+        module.st.rerun.assert_not_called()
+
+    get_result.assert_called_once_with(Path(r"C:\index\active-shard"))
+
+
+def test_no_kept_result_draws_no_dismiss_button(pdf_research_assistant_module):
+    assert not [key for key in _button_keys(pdf_research_assistant_module) if str(key).startswith("rebuild_dismiss")]
+
+
+def test_dismissing_the_result_forgets_it_and_draws_the_page_again():
+    result = _kept_result()
+    dismiss = mock.Mock()
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=result), "dismiss_result": dismiss},
+        clicked_keys={"rebuild_dismiss_2026-01-02T09:05:00"},
+    ) as module:
+        module.st.rerun.assert_called_once_with()
+
+    dismiss.assert_called_once_with(result)
+
+
+def test_a_dismiss_click_on_an_earlier_result_does_not_dismiss_a_later_one():
+    dismiss = mock.Mock()
+    later = _kept_result(started=datetime(2026, 1, 3, 9, 5))
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=later), "dismiss_result": dismiss},
+        # The click came from a tab that still showed the earlier result.
+        clicked_keys={"rebuild_dismiss_2026-01-02T09:05:00"},
+    ) as module:
+        module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
+
+    dismiss.assert_not_called()
+
+
+def test_a_result_for_an_index_no_longer_in_use_names_that_index():
+    result = _kept_result(index_dir=Path(r"C:\index\old-shard"))
+
+    with imported_pdf_research_assistant(
+        rebuild_patches={"get_result": mock.Mock(return_value=result)}, index_names={"old-shard": "Small chunks"}
+    ) as module:
+        name = module.describe_index_name("old-shard", "Small chunks")
+        module.st.info.assert_called_once_with(module.REBUILD_OTHER_INDEX_NOTE.format(index=name))
+        # The page is about the index now in use, so the result must not say the page shows this rebuild's index.
+        assert "page" not in module.REBUILD_FINISHED_NOTICE
+        module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
+
+
+def test_a_finished_rebuild_is_reported_with_the_end_of_its_log():
+    result = _kept_result(lines=["Indexed after run: 3", "Failed PDFs: 0"])
+
+    with imported_pdf_research_assistant(rebuild_patches={"get_result": mock.Mock(return_value=result)}) as module:
         module.st.success.assert_any_call(module.REBUILD_FINISHED_NOTICE)
         module.st.expander.assert_any_call(module.REBUILD_LOG_TITLE)
         module.st.code.assert_any_call("Indexed after run: 3\nFailed PDFs: 0")

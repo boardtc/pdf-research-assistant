@@ -218,3 +218,42 @@ def test_a_question_after_switching_runs_with_the_new_librarys_settings(two_libr
     assert recorded["index"].paper_directory == two_libraries["second"]
     assert recorded["index"].index_directory == two_libraries["root"] / "index" / "libraries" / "Course B"
     assert recorded["index"].manifest_file is None
+
+
+def test_a_rebuild_result_stays_until_dismissed_and_only_shows_for_its_own_library(two_libraries, monkeypatch):
+    from pdf_research_assistant import rebuild_client
+
+    monkeypatch.setattr(rebuild_client, "_state", {"run": None, "result": None})
+    process = mock.Mock()
+    process.poll.return_value = 0
+    with mock.patch("subprocess.Popen", return_value=process):
+        run = rebuild_client.start(two_libraries["first_index"], 1)
+    run["log_path"].write_text("Indexed after run: 1", encoding="utf-8")
+    finished = "The index rebuild has finished."
+
+    page = open_page()
+    for _ in range(3):
+        assert finished in texts(page)
+        assert "Indexed after run: 1" in [block.value for block in page.code]
+        page.run()
+    # A second browser tab shows it too.
+    other_tab = open_page()
+    assert finished in texts(other_tab)
+
+    add_library(page, "Course B", two_libraries["second"])
+    assert finished not in texts(page)
+    assert "Dismiss" not in [button.label for button in page.button]
+    picker(page).set_value("course a")
+    page.run()
+    assert finished in texts(page)
+
+    dismiss = next(button for button in page.button if button.label == "Dismiss")
+    dismiss.click()
+    page.run()
+    assert not page.exception
+    assert finished not in texts(page)
+    # The other tab's button is gone by the time its click arrives, which must do no harm.
+    next(button for button in other_tab.button if button.label == "Dismiss").click()
+    other_tab.run()
+    assert not other_tab.exception
+    assert finished not in texts(other_tab)

@@ -353,6 +353,16 @@ If the library's PDF folder doesn't exist or can't be reached, such as one on an
 
 If the PDF folder is there but has none of the PDFs in the [paper list](#paper-list), or has no PDFs at all when no paper list is in use, such as a synced folder that hasn't loaded yet, the page says so and offers no rebuild. `pdf-research-rebuild` says so before the estimate and exits with code 6. Nothing is indexed and nothing is removed, because PaperQA would otherwise remove every PDF the index holds. Put the PDFs back, or correct the paper list or the folder, then reload the page. With **Search subfolders** off, only PDFs directly in the PDF folder count.
 
+#### When PDFs disappear during a rebuild
+
+PDFs on a synced or network drive can disappear while a rebuild runs. What happens depends on when:
+
+- **One PDF, before it is read**: it is skipped, and the rest are indexed. The page lists the skipped PDFs, and `pdf-research-rebuild` prints a `SKIPPED:` line for each. A skipped PDF isn't counted as failed, counts as done in the progress bar, and is left out of the comparison with the estimate unless one of its calls was already answered. The exit code is 0, as when a PDF fails to index. If the PDF comes back, rebuild again to index it.
+- **The whole PDF folder, while PDFs are being read**: the rebuild starts no more PDFs, saves those already indexed, and says how many are left. `pdf-research-rebuild` exits with code 7. The estimate is not compared, because the PDFs can't be read again to work it out for those that were indexed. Reconnect the drive and rebuild again to carry on.
+- **PDFs, as the rebuild is starting**: a rebuild removes PDFs from the index when they are no longer in the folder. It removes only those that were already missing when it last checked the folder, just before indexing starts. If any more of the indexed PDFs are missing by the time PaperQA lists the folder, or none of the PDFs are left, it stops before removing or indexing anything. The page lists the PDFs that disappeared, and `pdf-research-rebuild` prints a `MISSING:` line for each and exits with code 8. If you deleted them, rebuild again to take them out of the index. If the whole folder has gone, it stops as it does [when the PDF folder is missing](#when-the-pdf-folder-is-missing).
+
+An indexed PDF deleted after PaperQA has listed the folder stays in the index until the next rebuild. `rebuild.skipped.json`, beside `rebuild.log`, holds the names the page shows.
+
 #### The rebuild estimate
 
 The estimate makes no paid calls. It counts only the PDFs the rebuild will index: those the index does not list yet, and those that failed before and are still in scope.
@@ -370,7 +380,7 @@ Counting every PDF of a library of 120 took 3.4 to 6.4 seconds, even with the PD
 
 When a rebuild ends, the page and the end of `rebuild.log` compare the estimate with what each response reported, for embeddings, reading citations and describing images and tables, then in all. Three things are kept apart:
 
-- **Estimated**: the estimate's tokens and cost for the PDFs the rebuild started. After a full run that is the estimate made before it; after a stop or a failure it is worked out again for only the PDFs it started, which takes a few seconds and makes no paid calls. A PDF counts as started once PaperQA has finished reading it, or failed to, or once one of its calls has been answered; one that PaperQA cancels before any answer, when another PDF's error ends the build, is left out. PDFs already in the index are never in it.
+- **Estimated**: the estimate's tokens and cost for the PDFs the rebuild started. After a full run that is the estimate made before it; after a stop, a failure or a [skipped PDF](#when-pdfs-disappear-during-a-rebuild) it is worked out again for only the PDFs it started, which takes a few seconds and makes no paid calls. A PDF counts as started once PaperQA has finished reading it, or failed to, or once one of its calls has been answered; one that PaperQA cancels before any answer, when another PDF's error ends the build, is left out. PDFs already in the index are never in it.
 - **Reported**: the tokens each response reported (`usage`: the prompt and reply tokens together) and how many calls were made, with the cost worked out from LiteLLM's price list from those tokens. A part with no calls says `no usage reported`, rather than 0.
 - **Billed**: not known. OpenAI's responses don't include it, and the app has no access to OpenAI's billing. The estimate is never put in its place.
 

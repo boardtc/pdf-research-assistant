@@ -1015,6 +1015,13 @@ def test_render_report_shows_question_cost_and_runtime(exhaustive_module):
     assert "3.0 minutes" in report
 
 
+def test_render_report_shows_a_tiny_cost_and_a_short_run_as_the_app_does(exhaustive_module):
+    report = exhaustive_module.render_report(_summary([], cost_usd=0.00002, runtime_seconds=4.2), {})
+
+    assert "- Cost: less than $0.0001.\n" in report
+    assert "- Runtime: 4.2 seconds\n" in report
+
+
 def test_render_report_warns_when_cost_may_be_low(exhaustive_module):
     report = exhaustive_module.render_report(_summary([], cost_may_be_understated=True), {})
 

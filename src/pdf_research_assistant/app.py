@@ -777,8 +777,10 @@ def escape_dollars(text: str) -> str:
     """Stop Streamlit Markdown reading text between two dollar signs as a maths formula.
 
     A dollar sign that is already escaped is left alone, so text kept escaped by an earlier version is not escaped twice.
+    So is one in code formatting on a single line, such as a path, where the backslash would show.
     """
-    return re.sub(r"(?<!\\)\$", r"\\$", text)
+    code = r"(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)"
+    return re.sub(rf"{code}|(?<!\\)\$", lambda match: match[0] if match[1] else r"\$", text)
 
 
 def render_exhaustive_report(report_path: str) -> None:
@@ -843,10 +845,13 @@ def finish_exhaustive_run(run: dict, app_state: dict) -> None:
     summary = exhaustive_client.read_summary(output_dir)
     item = {"role": "assistant", "id": len(st.session_state.history), "contexts": []}
     if summary is None:
-        item |= {"content": exhaustive_client.describe_crash(output_dir), "cost": exhaustive_client.read_saved_cost(output_dir)}
+        item |= {
+            "content": exhaustive_client.describe_crash(output_dir, markdown=True),
+            "cost": exhaustive_client.read_saved_cost(output_dir),
+        }
     else:
         item |= {
-            "content": "\n\n".join(exhaustive_client.describe_result(summary, output_dir)),
+            "content": "\n\n".join(exhaustive_client.describe_result(summary, output_dir, markdown=True)),
             "cost": summary["cost_usd"],
             "report_path": str(output_dir / "report.md"),
         }

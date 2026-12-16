@@ -369,6 +369,8 @@ def test_exhaustive_runs_after_yes_and_reports_actual_cost(query_papers_module):
     outcome.start_run.assert_called_once_with("q", Path("run-dir"))
     outcome.query_run.assert_not_called()
     assert "Actual cost: $0.5000" in outcome.output
+    assert f"Report: {Path('run-dir') / 'report.md'}" in outcome.output
+    assert "`" not in outcome.output
     assert outcome.exit_code == 0
 
 

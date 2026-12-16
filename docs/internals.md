@@ -114,6 +114,7 @@ These are created as you use the app. The ones in the project folder are ignored
 | `rebuild.log` | the library's index folder | Output of the last rebuild started from the app |
 | `rebuild.stop` | the library's index folder | Written by **Stop rebuild** to ask a running rebuild to stop |
 | `rebuild.cost.json` | the library's index folder | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
+| `rebuild.skipped.json` | the library's index folder | The PDFs that disappeared during the last rebuild started from the app, written as it goes; not there when none did |
 | `page_counts.json` | the library's index folder | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
 | `answers/` | the library's index folder | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 

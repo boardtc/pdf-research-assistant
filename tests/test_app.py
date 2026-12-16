@@ -4362,6 +4362,103 @@ def test_a_rebuild_that_found_no_pdfs_says_nothing_was_changed_or_spent(pdf_rese
     module.st.code.assert_called_once_with("None of the 2 PDFs")
 
 
+# PDFs or the PDF folder disappearing while a rebuild runs (#214).
+
+
+def _ended_rebuild(**changes):
+    return {
+        "ok": False,
+        "log_path": "x",
+        "lines": [],
+        "index": {"usable": True, "indexed": 3},
+        "pdf_count": 5,
+        "cost": None,
+    } | changes
+
+
+def _render_ended_rebuild(module, **changes):
+    for widget in (module.st.error, module.st.info, module.st.caption, module.st.code, module.st.warning, module.st.success):
+        widget.reset_mock()
+    module.render_rebuild_result(_ended_rebuild(**changes))
+
+
+def test_a_finished_rebuild_names_the_pdfs_it_skipped(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    _render_ended_rebuild(module, ok=True, skipped=["a.pdf", "sub/b.pdf"])
+
+    module.st.success.assert_called_once_with(module.REBUILD_FINISHED_NOTICE)
+    module.st.warning.assert_called_once_with(module.rebuild_client.describe_skipped(2))
+    module.st.code.assert_called_once_with("a.pdf\nsub/b.pdf")
+
+
+def test_a_rebuild_that_skipped_nothing_says_nothing_about_it(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    _render_ended_rebuild(module, ok=True, skipped=[])
+
+    module.st.warning.assert_not_called()
+    module.st.code.assert_not_called()
+
+
+def test_a_rebuild_that_did_not_start_names_no_skipped_pdfs(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    # One PDF disappeared during the estimate, and then the folder did.
+    _render_ended_rebuild(module, folder_missing=True, skipped=["a.pdf"])
+
+    module.st.error.assert_called_once_with(module.REBUILD_NO_FOLDER_NOTICE)
+    module.st.warning.assert_not_called()
+    module.st.code.assert_not_called()
+
+
+def test_a_failed_rebuild_does_not_count_skipped_pdfs_as_left(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    _render_ended_rebuild(module, skipped=["a.pdf"])
+
+    module.st.info.assert_called_once_with(module.REBUILD_INDEX_STATE_LEFT.format(count=3, total=4, left=1))
+
+
+def test_a_rebuild_whose_folder_disappeared_says_so_and_how_many_pdfs_are_left(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    _render_ended_rebuild(module, folder_gone=True)
+
+    module.st.error.assert_called_once_with(module.REBUILD_FOLDER_GONE_NOTICE)
+    module.st.info.assert_called_once_with(module.REBUILD_INDEX_STATE_LEFT.format(count=3, total=5, left=2))
+    # It may have paid for some PDFs, so a missing cost is worth a note.
+    module.st.caption.assert_called_once_with(module.REBUILD_COST_MISSING_NOTE)
+
+
+def test_a_rebuild_stopped_before_removing_pdfs_says_why_and_names_them(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    _render_ended_rebuild(module, pdfs_gone=True, skipped=["a.pdf", "b.pdf"])
+
+    message = module.rebuild_client.describe_pdfs_gone(2)
+    module.st.error.assert_called_once_with(f"{message} {module.REBUILD_NOTHING_CHANGED_NOTE}")
+    module.st.code.assert_called_once_with("a.pdf\nb.pdf")
+    module.st.warning.assert_not_called()
+    module.st.info.assert_not_called()
+    module.st.caption.assert_not_called()
+
+
+def test_the_progress_counts_skipped_pdfs_as_done(pdf_research_assistant_module, tmp_path):
+    module = pdf_research_assistant_module
+    run = _rebuild_run(tmp_path, pdf_count=4)
+    module.rebuild_client.skipped_path(run["index_dir"]).write_text('["gone.pdf"]', encoding="utf-8")
+    module.st.button.return_value = False
+
+    with mock.patch.object(module.rebuild_client, "get_run", return_value=run), \
+            mock.patch.object(module.rebuild_client, "collect_result", return_value=None), \
+            mock.patch.object(module.bootstrap, "get_indexed_doc_count", return_value=1), \
+            mock.patch.object(module.bootstrap, "get_failed_files", return_value=["bad.pdf"]):
+        module.render_rebuild_run()
+
+    assert run["done"] == 3
+
+
 def test_no_rebuild_is_offered_while_an_exhaustive_search_waits_to_be_confirmed():
     state = _empty_state() | {"exhaustive_pending": {"question": "q", "plan": READY_PLAN}}
 

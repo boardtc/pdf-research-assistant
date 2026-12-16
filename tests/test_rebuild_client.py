@@ -152,6 +152,9 @@ def test_collect_result_ends_a_finished_rebuild_and_keeps_its_last_log_lines(tmp
         "stopped": False,
         "folder_missing": False,
         "no_pdfs": False,
+        "folder_gone": False,
+        "pdfs_gone": False,
+        "skipped": [],
         "log_path": str(run["log_path"]),
         "lines": ["Indexed after run: 3", "Failed PDFs: 0"],
         "index_dir": run["index_dir"],
@@ -616,10 +619,12 @@ def test_each_exit_code_has_one_meaning():
         rebuild_client.FAILED_EXIT_CODE,
         rebuild_client.NO_FOLDER_EXIT_CODE,
         rebuild_client.NO_PDFS_EXIT_CODE,
+        rebuild_client.FOLDER_GONE_EXIT_CODE,
+        rebuild_client.PDFS_GONE_EXIT_CODE,
     ]
 
     # 0 is success, 1 a crash and 2 an unknown library.
-    assert len({0, 1, 2, *codes}) == 7
+    assert len({0, 1, 2, *codes}) == 9
 
 
 # A PDF folder that holds no PDF a rebuild would index (#212).
@@ -662,3 +667,64 @@ def test_collect_result_says_whether_there_were_no_pdfs_to_index(tmp_path, retur
     assert result["no_pdfs"] is no_pdfs
     assert result["ok"] is (returncode == 0)
     assert result["folder_missing"] is (returncode == 5)
+
+
+# PDFs or the PDF folder disappearing while a rebuild runs (#214).
+
+
+@pytest.mark.parametrize("returncode, key", [(7, "folder_gone"), (8, "pdfs_gone"), (5, None), (4, None), (0, None)])
+def test_collect_result_says_what_disappeared_while_the_rebuild_ran(tmp_path, returncode, key):
+    _start(tmp_path, _process(returncode=returncode))
+
+    result = rebuild_client.collect_result()
+
+    assert [name for name in ("folder_gone", "pdfs_gone") if result[name]] == ([key] if key else [])
+
+
+def test_start_tells_the_rebuild_where_to_name_skipped_pdfs_and_clears_an_old_list(tmp_path):
+    old = rebuild_client.skipped_path(tmp_path / "index" / "pqa_index_abc")
+    old.parent.mkdir(parents=True)
+    old.write_text('["old.pdf"]', encoding="utf-8")
+
+    _, popen = _start(tmp_path)
+
+    assert popen.call_args.kwargs["env"][rebuild_client.SKIPPED_ENV] == str(tmp_path / "index" / "rebuild.skipped.json")
+    assert not old.exists()
+
+
+def test_collect_result_names_the_skipped_pdfs(tmp_path):
+    run, _ = _start(tmp_path, _process(returncode=0))
+    rebuild_client.skipped_path(run["index_dir"]).write_text('["a.pdf", "sub/b.pdf"]', encoding="utf-8")
+
+    assert rebuild_client.collect_result()["skipped"] == ["a.pdf", "sub/b.pdf"]
+
+
+@pytest.mark.parametrize("text", [None, "", '["a.pdf"', '{"a": 1}', "[1]"])
+def test_read_skipped_is_empty_for_a_list_it_cannot_use(tmp_path, text):
+    if text is not None:
+        (tmp_path / "list.json").write_text(text, encoding="utf-8")
+
+    assert rebuild_client.read_skipped(tmp_path / "list.json") == []
+
+
+def test_describe_skipped_counts_the_pdfs():
+    assert rebuild_client.describe_skipped(1) == (
+        "1 PDF was skipped, because it was no longer in the PDF folder when the rebuild came to it:"
+    )
+    assert rebuild_client.describe_skipped(2).startswith("2 PDFs were skipped, because they were no longer in")
+
+
+def test_describe_folder_gone_names_the_folder_and_counts_the_pdfs_left():
+    message = rebuild_client.describe_folder_gone(Path("papers"), 1)
+
+    assert message.startswith("The PDF folder “papers” disappeared while the rebuild was running, so it stopped.")
+    assert "1 PDF is not indexed yet." in message
+    assert "3 PDFs are not indexed yet." in rebuild_client.describe_folder_gone(Path("papers"), 3)
+
+
+def test_describe_pdfs_gone_counts_the_pdfs_and_says_how_to_remove_them():
+    assert rebuild_client.describe_pdfs_gone(1).startswith("1 PDF disappeared from the PDF folder as the")
+    message = rebuild_client.describe_pdfs_gone(2)
+    assert message.startswith("2 PDFs disappeared from the PDF folder as the")
+    assert "before removing anything from the index" in message
+    assert "rebuild again" in message

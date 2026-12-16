@@ -55,6 +55,8 @@ def rebuild_index_module():
     bootstrap_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
     bootstrap_module.saved_scope = mock.Mock(return_value=("manifest", True))
     bootstrap_module.get_missing_listed_files = mock.Mock(return_value=[])
+    bootstrap_module.get_index_entries = mock.Mock(return_value=set())
+    bootstrap_module.normalize_file_location = mock.Mock(side_effect=str)
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
     bootstrap_module.PAPER_DIR = Path("papers")
     from pdf_research_assistant import libraries
@@ -83,7 +85,7 @@ def rebuild_index_module():
             module.rebuild_client,
             "describe_missing_folder",
             side_effect=lambda folder: None if folder == Path("papers") else real_check(folder),
-        ):
+        ), mock.patch.object(module, "pdf_is_gone", return_value=False):
             yield module
         sys.modules.pop("pdf_research_assistant.rebuild", None)
 
@@ -512,7 +514,7 @@ def test_main_says_how_many_pdfs_were_not_started_after_a_stop(rebuild_index_mod
 
 
 def test_main_exits_with_the_stopped_code_when_pdfs_were_skipped(rebuild_index_module):
-    async def stopped_run():
+    async def stopped_run(files_in_scope, files):
         rebuild_index_module.stop_state["skipped"] = 2
 
     with mock.patch.object(rebuild_index_module, "async_main", side_effect=stopped_run):
@@ -1059,7 +1061,7 @@ def test_main_does_not_count_the_pdfs_left_after_a_build_that_finished(rebuild_i
 
 
 def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_index_module):
-    async def failed_run():
+    async def failed_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
 
     with mock.patch.object(rebuild_index_module, "async_main", side_effect=failed_run):
@@ -1067,7 +1069,7 @@ def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_i
 
 
 def test_main_exits_with_the_failed_code_even_when_a_stop_was_asked_for_too(rebuild_index_module):
-    async def failed_and_stopped_run():
+    async def failed_and_stopped_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
         rebuild_index_module.stop_state["skipped"] = 2
 
@@ -1160,7 +1162,7 @@ def test_rebuild_counting_costs_reports_what_each_kind_of_call_cost(rebuild_inde
     original_enricher = Settings.make_media_enricher
     callbacks_before = list(GLOBAL_COST_TRACKER._callbacks)
 
-    async def rebuild():
+    async def rebuild(files_in_scope, files):
         assert GLOBAL_COST_TRACKER.enabled.get() is True
         assert Settings.make_media_enricher is not original_enricher
         GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.002
@@ -1229,7 +1231,7 @@ def test_main_prints_the_estimate_before_the_rebuild_starts(rebuild_index_module
     module = rebuild_index_module
     order = []
 
-    async def rebuild():
+    async def rebuild(files_in_scope, files):
         order.append("rebuild")
 
     with mock.patch.object(module, "print_estimate", side_effect=lambda: order.append("estimate") or ([], None)):

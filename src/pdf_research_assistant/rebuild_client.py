@@ -35,6 +35,13 @@ FAILED_EXIT_CODE = 4
 NO_FOLDER_EXIT_CODE = 5
 # The PDF folder was there but held no PDF to index, so nothing was built (#212).
 NO_PDFS_EXIT_CODE = 6
+# The PDF folder disappeared while PDFs were being indexed; those already indexed are saved (#214).
+FOLDER_GONE_EXIT_CODE = 7
+# PDFs disappeared between the last check of the folder and PaperQA listing it, so nothing was built (#214).
+PDFS_GONE_EXIT_CODE = 8
+# The rebuild names the PDFs that disappeared in this file as it goes; rebuild.py reads the same names.
+SKIPPED_NAME = "rebuild.skipped.json"
+SKIPPED_ENV = "PDF_RESEARCH_SKIPPED_FILE"
 # The rebuild writes what it really cost to this file, by kind of call; rebuild.py reads the same names.
 COST_NAME = "rebuild.cost.json"
 COST_ENV = "PDF_RESEARCH_COST_FILE"
@@ -110,6 +117,36 @@ def describe_no_pdfs(paper_dir: Path, listed_count: int, recurse: bool) -> str:
     )
 
 
+def describe_skipped(count: int) -> str:
+    """Return the heading for the PDFs that had disappeared from the folder by the time they were to be indexed."""
+    were, they_were = ("was", "it was") if count == 1 else ("were", "they were")
+    return (
+        f"{plural(count, 'PDF')} {were} skipped, because {they_were} no longer in the PDF folder when the rebuild "
+        "came to " + ("it:" if count == 1 else "them:")
+    )
+
+
+def describe_folder_gone(paper_dir: Path, left: int) -> str:
+    """Return the message for a PDF folder that disappeared while its PDFs were being indexed."""
+    return (
+        f"The PDF folder “{paper_dir}” disappeared while the rebuild was running, so it stopped. PDFs already indexed "
+        f"are saved. {plural(left, 'PDF')} {'is' if left == 1 else 'are'} not indexed yet. Reconnect the drive or "
+        "synced folder it is on, then rebuild again to carry on."
+    )
+
+
+def describe_pdfs_gone(count: int) -> str:
+    """Return the message for PDFs that disappeared between the last check of the folder and PaperQA listing it.
+
+    PaperQA would remove them from the index, and a synced folder that is reloading can lose its PDFs for a moment.
+    """
+    return (
+        f"{plural(count, 'PDF')} disappeared from the PDF folder as the rebuild was starting, so it stopped before "
+        "removing anything from the index. If a synced folder is still loading, wait for it to finish, then "
+        "rebuild again. If you deleted them, rebuild again to take them out of the index."
+    )
+
+
 def log_path(index_dir: Path) -> Path:
     """Return where a rebuild writes its output: beside the index folders, replaced by each rebuild."""
     return Path(index_dir).parent / LOG_NAME
@@ -123,6 +160,21 @@ def stop_path(index_dir: Path) -> Path:
 def cost_path(index_dir: Path) -> Path:
     """Return where a rebuild writes what it cost: beside the log, replaced by each rebuild."""
     return Path(index_dir).parent / COST_NAME
+
+
+def skipped_path(index_dir: Path) -> Path:
+    """Return where a rebuild names the PDFs that disappeared before it came to them: beside the log."""
+    return Path(index_dir).parent / SKIPPED_NAME
+
+
+def read_skipped(path: Path) -> list[str]:
+    """Return the PDFs a rebuild has named as disappeared so far, or none when there is no list that can be read,
+    such as one being written at that moment."""
+    try:
+        names = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return names if isinstance(names, list) and all(isinstance(name, str) for name in names) else []
 
 
 def empty_costs() -> dict[str, float]:
@@ -264,6 +316,7 @@ def start(index_dir: Path, pdf_count: int) -> dict:
         # A request left by an earlier rebuild must not stop this one before it begins.
         stop_path(index_dir).unlink(missing_ok=True)
         cost_path(index_dir).unlink(missing_ok=True)
+        skipped_path(index_dir).unlink(missing_ok=True)
         with open(log, "w", encoding="utf-8") as handle:
             process = subprocess.Popen(
                 # Unbuffered, so the log can be read while the rebuild runs.
@@ -276,6 +329,7 @@ def start(index_dir: Path, pdf_count: int) -> dict:
                     "PYTHONIOENCODING": "utf-8",
                     STOP_ENV: str(stop_path(index_dir)),
                     COST_ENV: str(cost_path(index_dir)),
+                    SKIPPED_ENV: str(skipped_path(index_dir)),
                 },
             )
         _state["result"] = None
@@ -361,6 +415,10 @@ def collect_result() -> dict | None:
         "stopped": returncode == STOPPED_EXIT_CODE,
         "folder_missing": returncode == NO_FOLDER_EXIT_CODE,
         "no_pdfs": returncode == NO_PDFS_EXIT_CODE,
+        "folder_gone": returncode == FOLDER_GONE_EXIT_CODE,
+        "pdfs_gone": returncode == PDFS_GONE_EXIT_CODE,
+        # The PDFs that disappeared: skipped, or what the rebuild stopped for when pdfs_gone.
+        "skipped": read_skipped(skipped_path(run["index_dir"])),
         "log_path": str(run["log_path"]),
         "lines": read_log_tail(run["log_path"]),
         "index_dir": run["index_dir"],

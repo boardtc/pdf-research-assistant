@@ -414,6 +414,97 @@ def test_exhaustive_prints_no_session_total_on_quit(query_papers_module):
     assert "this session" not in outcome.output
 
 
+# What the byte order mark at the start of piped input becomes when it is read as UTF-8, and as Windows' cp1252.
+MARKS = ["﻿", "ï»¿"]
+EMPTY_LINES = ["", "   ", "\t", *MARKS, MARKS[0] + "  ", "  " + MARKS[1]]
+
+
+@pytest.mark.parametrize("line", EMPTY_LINES)
+def test_main_ignores_an_empty_line_and_asks_again(query_papers_module, line):
+    with mock.patch.object(sys, "argv", ["pdf-research"]), \
+            mock.patch("builtins.input", side_effect=[line, line, "quit"]) as ask, \
+            mock.patch.object(query_papers_module.query_client, "run") as run, \
+            mock.patch("builtins.print") as print_mock:
+        exit_code = query_papers_module.main()
+
+    assert exit_code == 0
+    assert ask.call_count == 3
+    run.assert_not_called()
+    # No "Questions asked this session" line either: an empty line isn't counted.
+    print_mock.assert_not_called()
+
+
+def test_main_counts_only_the_real_question_among_empty_lines(query_papers_module):
+    with mock.patch.object(sys, "argv", ["pdf-research"]), \
+            mock.patch("builtins.input", side_effect=["", "question", " ", "quit"]), \
+            mock.patch.object(query_papers_module.query_client, "run", return_value=_ok_result("Answer text", 0.0012)) as run, \
+            mock.patch("builtins.print") as print_mock:
+        query_papers_module.main()
+
+    run.assert_called_once_with("question")
+    assert print_mock.call_args_list[-1] == mock.call("\nQuestions asked this session: 1. Total cost: $0.0012")
+
+
+@pytest.mark.parametrize("line", EMPTY_LINES)
+def test_exhaustive_ignores_an_empty_line_and_asks_again(query_papers_module, line):
+    module = query_papers_module
+    with mock.patch.object(sys, "argv", ["pdf-research", "--exhaustive"]), \
+            mock.patch("builtins.input", side_effect=[line, line, "quit"]) as ask, \
+            mock.patch.object(module.exhaustive_client, "request_plan", side_effect=RuntimeError("planned")) as request_plan, \
+            mock.patch("builtins.print") as print_mock:
+        exit_code = module.main()
+
+    assert exit_code == 0
+    assert ask.call_count == 3
+    request_plan.assert_not_called()
+    print_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("mark", MARKS)
+@pytest.mark.parametrize("argv", [["pdf-research"], ["pdf-research", "--exhaustive"]])
+def test_quit_works_after_a_byte_order_mark(query_papers_module, mark, argv):
+    module = query_papers_module
+    with mock.patch.object(sys, "argv", argv), \
+            mock.patch("builtins.input", side_effect=[mark + "quit"]), \
+            mock.patch.object(module.query_client, "run") as run, \
+            mock.patch.object(module.exhaustive_client, "request_plan") as request_plan:
+        exit_code = module.main()
+
+    assert exit_code == 0
+    run.assert_not_called()
+    request_plan.assert_not_called()
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_a_question_is_sent_without_the_byte_order_mark_in_front_of_it(query_papers_module, mark):
+    with mock.patch.object(sys, "argv", ["pdf-research"]), \
+            mock.patch("builtins.input", side_effect=[mark + " What is résumé? ", "quit"]), \
+            mock.patch.object(query_papers_module.query_client, "run", return_value=_ok_result("Answer text", 0.0)) as run, \
+            mock.patch("builtins.print"):
+        query_papers_module.main()
+
+    run.assert_called_once_with("What is résumé?")
+
+
+def test_empty_lines_start_no_extra_query_processes():
+    sys.modules.pop("pdf_research_assistant.cli", None)
+    module = importlib.import_module("pdf_research_assistant.cli")
+    waiting = mock.Mock()
+    waiting.poll.return_value = None
+    # The real prepare runs here; only the process it would start is faked.
+    with mock.patch.object(sys, "argv", ["pdf-research"]), \
+            mock.patch.object(module, "choose_library", return_value=None), \
+            mock.patch.object(module.query_client, "_spare", None), \
+            mock.patch.object(module.query_client, "start_process", return_value=waiting) as start_process, \
+            mock.patch.object(module.query_client, "run") as run, \
+            mock.patch("builtins.input", side_effect=["", "", "", "quit"]):
+        module.main()
+    sys.modules.pop("pdf_research_assistant.cli", None)
+
+    run.assert_not_called()
+    start_process.assert_called_once_with()
+
+
 def test_main_keeps_a_spare_query_process_ready_while_the_user_types_each_question(query_papers_module):
     result = SimpleNamespace(returncode=0, stdout='{"ok": true, "answer": "Answer"}', stderr="")
     calls = []

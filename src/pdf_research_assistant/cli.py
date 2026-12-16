@@ -9,6 +9,9 @@ from pdf_research_assistant.costs import format_cost
 
 PROGRESS_POLL_SECONDS = 2
 ANSWER_NOT_SAVED_NOTE = "This answer could not be kept for searching later:"
+# Windows PowerShell can put a byte order mark in front of piped input. Python reads it as one character when
+# the input is UTF-8, and as three when it is cp1252, the usual encoding of piped input on Windows.
+BYTE_ORDER_MARKS = ("\ufeff", "\u00ef\u00bb\u00bf")
 
 
 def run_exhaustive_question(question: str) -> None:
@@ -77,6 +80,14 @@ def choose_library(args: argparse.Namespace) -> int | None:
     return None
 
 
+def read_question() -> str:
+    """Ask for a question, and return it without surrounding spaces or a byte order mark in front."""
+    line = input("\nQuestion (or quit): ").strip()
+    for mark in BYTE_ORDER_MARKS:
+        line = line.removeprefix(mark)
+    return line.strip()
+
+
 def main() -> int:
     """Run the interactive CLI loop that forwards questions to the one-shot query helper."""
     args = read_arguments(sys.argv[1:])
@@ -90,7 +101,9 @@ def main() -> int:
         if not exhaustive_mode:
             # Loads PaperQA while the question is being typed.
             query_client.prepare()
-        q = input("\nQuestion (or quit): ").strip()
+        q = read_question()
+        if not q:
+            continue
         if q.lower() == "quit":
             if asked:
                 print(f"\nQuestions asked this session: {asked}. Total cost: {format_cost(total_cost)}")

@@ -93,6 +93,15 @@ def test_changing_any_one_preset_value_makes_the_settings_read_as_custom():
         assert quality_presets.read_preset_name(settings) == quality_presets.NO_PRESET
 
 
+def test_sources_limited_by_the_passages_read_as_the_preset_they_amount_to():
+    # An answer records the limited number, so the page has to name the preset by it too.
+    settings = Settings()
+    quality_presets.apply_preset(settings, "Debug")
+    settings.answer.answer_max_sources = 5
+
+    assert quality_presets.read_preset_name(settings) == "Debug"
+
+
 def test_a_preset_leaves_the_template_grounding_before_answer_prompt_and_speed_limits_alone():
     settings = Settings()
     answer_templates.apply_template(settings, "Study notes")

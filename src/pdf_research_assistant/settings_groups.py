@@ -177,8 +177,9 @@ INSTANT_SETTINGS = (
         key="answer_max_sources",
         label="Most sources in the answer",
         help=(
-            "The largest number of those passages the answer may cite. More sources make the answer draw on "
-            "more of your PDFs, at a slightly higher cost, because the model is sent more text to write from."
+            "The largest number of those passages the answer may cite, so never more than the passages gathered. "
+            "More sources make the answer draw on more of your PDFs, at a slightly higher cost, because the "
+            "model is sent more text to write from."
         ),
         needs_reindex=False,
         read=lambda settings: settings.answer.answer_max_sources,
@@ -520,6 +521,15 @@ def apply_usable(settings: object, values: dict) -> list[str]:
             setting.write(settings, values[setting.key])
             applied.append(setting.key)
     return applied
+
+
+def limit_sources(settings: object) -> None:
+    """Lower the most sources in the answer to the passages gathered, if it is higher.
+
+    bootstrap.build_settings leaves the number as the user chose it, so the choice comes back when the
+    passages go up again. Call this last, once every choice is on the settings a question runs with.
+    """
+    settings.answer.answer_max_sources = min(settings.answer.answer_max_sources, settings.answer.evidence_k)
 
 
 ONE_OFF_SOURCE = "This question only"

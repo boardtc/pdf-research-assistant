@@ -133,7 +133,8 @@ def apply_preset(settings: object, name: str) -> None:
 def _values(settings: object) -> tuple:
     return (
         settings.answer.evidence_k,
-        settings.answer.answer_max_sources,
+        # A question never uses more sources than passages (settings_groups.limit_sources).
+        min(settings.answer.answer_max_sources, settings.answer.evidence_k),
         settings.answer.answer_length,
         settings.answer.evidence_summary_length,
         settings.agent.agent_type,

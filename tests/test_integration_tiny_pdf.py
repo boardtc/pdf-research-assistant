@@ -352,6 +352,115 @@ def test_a_changed_number_of_passages_is_kept_and_shows_the_preset_as_custom(sid
     assert saved_settings.load()["evidence_k"] == 7
 
 
+SOURCES = "Most sources in the answer"
+
+
+def captions(page) -> str:
+    return "\n".join(item.value for item in page.caption)
+
+
+def test_sources_come_back_when_the_passages_go_up_again(sidebar):
+    from pdf_research_assistant import saved_settings
+
+    control(sidebar.number_input, "Passages gathered").set_value(4).run()
+    assert not sidebar.exception
+    assert control(sidebar.number_input, SOURCES).value == 4
+    assert "Your choice of 5" in captions(sidebar)
+    assert saved_settings.load() == {"evidence_k": 4}
+
+    control(sidebar.number_input, "Passages gathered").set_value(10).run()
+    assert control(sidebar.number_input, SOURCES).value == 5
+    assert control(sidebar.selectbox, "Quality preset").value == "Balanced"
+    assert "Your choice of 5" not in captions(sidebar)
+    assert "answer_max_sources" not in saved_settings.load()
+
+
+def test_sources_and_passages_changed_together_keep_the_sources_chosen(sidebar):
+    from pdf_research_assistant import saved_settings
+
+    # Two quick changes reach the page in one run.
+    control(sidebar.number_input, SOURCES).set_value(8)
+    control(sidebar.number_input, "Passages gathered").set_value(4).run()
+    assert control(sidebar.number_input, SOURCES).value == 4
+    assert saved_settings.load() == {"answer_max_sources": 8, "evidence_k": 4}
+
+    control(sidebar.number_input, "Passages gathered").set_value(10).run()
+    assert control(sidebar.number_input, SOURCES).value == 8
+
+
+def test_a_lower_number_picked_while_sources_is_limited_is_the_new_choice(sidebar):
+    control(sidebar.number_input, "Passages gathered").set_value(4).run()
+    control(sidebar.number_input, SOURCES).set_value(3).run()
+    assert control(sidebar.number_input, SOURCES).value == 3
+    assert "Your choice of" not in captions(sidebar)
+
+    control(sidebar.number_input, "Passages gathered").set_value(10).run()
+    assert control(sidebar.number_input, SOURCES).value == 3
+
+
+def test_reset_puts_limited_sources_back_to_the_default(sidebar):
+    from pdf_research_assistant import saved_settings
+
+    control(sidebar.number_input, SOURCES).set_value(8).run()
+    control(sidebar.number_input, "Passages gathered").set_value(4).run()
+    control(sidebar.button, "Go back to the default settings").click().run()
+
+    assert control(sidebar.number_input, "Passages gathered").value == 10
+    assert control(sidebar.number_input, SOURCES).value == 5
+    assert control(sidebar.selectbox, "Quality preset").value == "Balanced"
+    assert saved_settings.load() == {}
+
+
+def test_a_settings_file_that_saved_the_limited_number_still_loads(sidebar):
+    from pdf_research_assistant import saved_settings
+
+    # What the page saved before it kept the choice and the limit apart (#191).
+    saved_settings.replace_all({"evidence_k": 4, "answer_max_sources": 4})
+    sidebar.session_state.answer_settings_round = 1
+    sidebar.run()
+    assert control(sidebar.number_input, SOURCES).value == 4
+    assert "Your choice of" not in captions(sidebar)
+
+    control(sidebar.number_input, SOURCES).set_value(2).run()
+    assert saved_settings.load() == {"evidence_k": 4, "answer_max_sources": 2}
+
+
+def test_a_research_preset_keeps_the_sources_chosen_not_the_limit(sidebar, monkeypatch, tmp_path):
+    from pdf_research_assistant import research_presets, saved_settings
+
+    monkeypatch.setattr(research_presets, "PRESETS_PATH", tmp_path / "presets.json")
+    control(sidebar.number_input, SOURCES).set_value(8).run()
+    control(sidebar.number_input, "Passages gathered").set_value(4).run()
+    preset = research_presets.make_preset(saved_settings.load(), None, False, False)
+    research_presets.save_preset("Few passages", preset)
+    control(sidebar.button, "Go back to the default settings").click().run()
+
+    control(sidebar.button, "Use this preset").click().run()
+    assert not sidebar.exception
+    assert control(sidebar.number_input, SOURCES).value == 4
+    control(sidebar.number_input, "Passages gathered").set_value(10).run()
+    assert control(sidebar.number_input, SOURCES).value == 8
+
+
+def test_one_off_sources_follow_the_one_off_passages_and_come_back(sidebar):
+    from pdf_research_assistant import saved_settings
+
+    def boxes(label):
+        return [item for item in sidebar.number_input if item.label == label][-1]
+
+    control(sidebar.toggle, "Use different settings for my next question").set_value(True).run()
+    boxes(SOURCES).set_value(8).run()
+    boxes("Passages gathered").set_value(4).run()
+    assert boxes(SOURCES).value == 4
+    assert "Your choice of 8" in captions(sidebar)
+    boxes("Passages gathered").set_value(10).run()
+    assert boxes(SOURCES).value == 8
+
+    assert not sidebar.exception
+    assert control(sidebar.number_input, SOURCES).value == 5
+    assert saved_settings.load() == {}
+
+
 def test_a_changed_answer_length_is_kept_after_picking_a_preset(sidebar):
     from pdf_research_assistant import quality_presets, saved_settings
 

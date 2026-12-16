@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import traceback
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -185,6 +186,10 @@ MEDIA_GUIDE = (
 )
 SOURCE_SETTING_KEYS = ["evidence_k", "answer_max_sources"]
 SOURCE_SETTINGS_NOTE = "Exhaustive search ignores these two numbers, because it checks every passage in scope."
+SOURCES_LIMITED_NOTE = (
+    "Limited to {limit}, because only {passages} gathered. Your choice of {choice} comes back when you gather "
+    "{choice} or more."
+)
 SAVED_SETTING_KEYS = [setting.key for setting in settings_groups.INSTANT_SETTINGS if setting.write is not None]
 SETTINGS_RESET_LABEL = "Go back to the default settings"
 NO_PRESET_NOTE = (
@@ -1286,11 +1291,12 @@ def setting_widget_key(setting_key: str) -> str:
     return f"setting_{setting_key}_{st.session_state.get('answer_settings_round', 0)}"
 
 
-def draw_whole_number(setting: settings_groups.Setting, current: int, high: int, key: str) -> int:
+def draw_whole_number(setting: settings_groups.Setting, current: int, high: int, key: str, **callback) -> int:
     """Draw a number box for a setting, starting at the current value brought inside its limits.
 
     The key keeps it the same widget when its starting value changes, so quick clicks are not lost.
     Streamlit puts the box back to its starting value if the number in it goes above a lowered maximum.
+    callback is Streamlit's on_change and args, for a box that is not checked for a change after it is drawn.
     """
     low = setting.check.low
     return st.number_input(
@@ -1301,6 +1307,7 @@ def draw_whole_number(setting: settings_groups.Setting, current: int, high: int,
         step=1,
         help=setting.help,
         key=key,
+        **callback,
     )
 
 
@@ -1320,6 +1327,45 @@ def pick_whole_number(setting: settings_groups.Setting, current: int, high: int)
     if chosen != current:
         save_preset_value(setting.key, chosen)
     return chosen
+
+
+def describe_sources_limit(choice: int, gathered: int) -> str:
+    """Say that fewer sources than the user chose will be used, and when the choice comes back."""
+    passages = "1 passage is" if gathered == 1 else f"{gathered} passages are"
+    return SOURCES_LIMITED_NOTE.format(limit=gathered, passages=passages, choice=choice)
+
+
+def sources_widget_key(base_key: str, shown: int) -> str:
+    """Return the sources box's key, which changes when the box holds another number than it should show.
+
+    The user's own changes are kept before the page is drawn, so a different number means the limit, or the
+    choice itself, changed elsewhere. The box then starts again under a new key. Otherwise the key stays the
+    same, so quick clicks are not lost.
+    """
+    count_key = f"{base_key}_count"
+    count = st.session_state.get(count_key, 0)
+    key = f"{base_key}_{count}" if count else base_key
+    if st.session_state.get(key, shown) == shown:
+        return key
+    st.session_state[count_key] = count + 1
+    return f"{base_key}_{count + 1}"
+
+
+def draw_sources(setting: settings_groups.Setting, choice: int, gathered: int, base_key: str, keep: Callable) -> int:
+    """Draw the sources box, limited to the passages gathered, and return the number of sources to use.
+
+    A number the user puts in the box is passed on by calling keep with the box's key, before the page is
+    drawn again. The limited number is never kept, so the choice comes back when the passages go up again.
+    """
+    # PaperQA cannot cite more passages than it gathered.
+    high = min(setting.check.high, gathered)
+    key = sources_widget_key(base_key, min(max(choice, setting.check.low), high))
+    return draw_whole_number(setting, choice, high, key, on_change=keep, args=(key,))
+
+
+def save_sources(key: str) -> None:
+    """Save the number the user put in the sidebar's sources box."""
+    saved_settings.save_value("answer_max_sources", st.session_state[key])
 
 
 def quality_preset_widget_key(current: str) -> str:
@@ -1358,13 +1404,20 @@ def render_source_settings(settings) -> None:
     """Let the user choose how many passages are gathered and how many the answer may cite.
 
     The numbers start at the values the next question will use. A changed number is saved at once, so the
-    query process picks it up when it builds its settings.
+    query process picks it up when it builds its settings. Sources limited by the passages are not saved as
+    a change.
     """
     gathered_setting, sources_setting = (settings_groups.get_setting(key) for key in SOURCE_SETTING_KEYS)
     gathered = pick_whole_number(gathered_setting, gathered_setting.read(settings), gathered_setting.check.high)
-    # PaperQA cannot cite more passages than it gathered.
-    pick_whole_number(sources_setting, sources_setting.read(settings), min(sources_setting.check.high, gathered))
-    st.caption(SOURCE_SETTINGS_NOTE)
+    current = sources_setting.read(settings)
+    choice = min(max(current, sources_setting.check.low), sources_setting.check.high)
+    draw_sources(sources_setting, choice, gathered, setting_widget_key(sources_setting.key), save_sources)
+    if choice != current:
+        # Outside what the box offers, as a changed PaperQA default could be.
+        save_preset_value(sources_setting.key, choice)
+    # One caption either way: an extra one would move the panels below, and Streamlit closes a panel that moves.
+    limited = choice > gathered
+    st.caption(f"{describe_sources_limit(choice, gathered)} {SOURCE_SETTINGS_NOTE}" if limited else SOURCE_SETTINGS_NOTE)
 
 
 def describe_answer_length(phrase: str) -> str:
@@ -1511,6 +1564,11 @@ def one_off_widget_key(name: str, usual: object = "") -> str:
     return f"one_off_{name}_{st.session_state.get('one_off_round', 0)}" + (f"_{usual}" if usual != "" else "")
 
 
+def keep_one_off_sources(key: str, choice_key: str) -> None:
+    """Remember the number the user put in the one-off sources box, until the question is asked."""
+    st.session_state[choice_key] = st.session_state[key]
+
+
 def render_one_off_settings(settings) -> dict:
     """Let the user change settings for the next question only; return the changes, by setting key.
 
@@ -1519,9 +1577,13 @@ def render_one_off_settings(settings) -> dict:
     """
     with st.expander(ONE_OFF_TITLE):
         st.caption(ONE_OFF_NOTE)
-        if not st.toggle(ONE_OFF_TOGGLE_LABEL, key=one_off_widget_key("enabled")):
-            return {}
         gathered_setting, sources_setting = (settings_groups.get_setting(key) for key in SOURCE_SETTING_KEYS)
+        sources_key = one_off_widget_key("answer_max_sources", sources_setting.read(settings))
+        sources_choice_key = f"{sources_key}_choice"
+        if not st.toggle(ONE_OFF_TOGGLE_LABEL, key=one_off_widget_key("enabled")):
+            # The controls start again from the usual values when they are switched back on.
+            st.session_state.pop(sources_choice_key, None)
+            return {}
         length_setting = settings_groups.get_setting("answer_length")
         template_setting = settings_groups.get_setting("answer_template")
         grounding_setting = settings_groups.get_setting("grounding")
@@ -1535,13 +1597,16 @@ def render_one_off_settings(settings) -> dict:
             gathered_setting.check.high,
             one_off_widget_key("evidence_k", usual["evidence_k"]),
         )
-        # PaperQA cannot cite more passages than it gathered.
-        sources = draw_whole_number(
+        sources_choice = st.session_state.get(sources_choice_key, usual["answer_max_sources"])
+        sources = draw_sources(
             sources_setting,
-            usual["answer_max_sources"],
-            min(sources_setting.check.high, gathered),
-            one_off_widget_key("answer_max_sources", usual["answer_max_sources"]),
+            sources_choice,
+            gathered,
+            sources_key,
+            lambda key: keep_one_off_sources(key, sources_choice_key),
         )
+        if sources_choice > gathered:
+            st.caption(describe_sources_limit(sources_choice, gathered))
         length = draw_answer_length(
             length_setting, usual["answer_length"], one_off_widget_key("answer_length", usual["answer_length"])
         )
@@ -1560,7 +1625,15 @@ def render_one_off_settings(settings) -> dict:
         "answer_template": template,
         "grounding": grounding,
     }
-    return {key: value for key, value in chosen.items() if value != usual[key]}
+    changed = {key: value for key, value in chosen.items() if value != usual[key]}
+    # The usual sources can be limited too, so compare what would be used: with the usual passages, and with
+    # these passages if no number of sources were sent.
+    usual_sources = usual["answer_max_sources"]
+    if sources == min(usual_sources, usual["evidence_k"]) == min(usual_sources, gathered):
+        changed.pop("answer_max_sources", None)
+    else:
+        changed["answer_max_sources"] = sources
+    return changed
 
 
 def render_instant_settings(settings) -> tuple[str, dict]:

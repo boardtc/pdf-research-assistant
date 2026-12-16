@@ -13,7 +13,8 @@ from paperqa.types import Context, Doc, ParsedMedia, PQASession, Text
 
 def _stub_settings():
     return SimpleNamespace(
-        agent=SimpleNamespace(agent_type="stub-agent", timeout=900, index=SimpleNamespace(index_directory="index-dir"))
+        agent=SimpleNamespace(agent_type="stub-agent", timeout=900, index=SimpleNamespace(index_directory="index-dir")),
+        answer=SimpleNamespace(evidence_k=10, answer_max_sources=5),
     )
 
 
@@ -580,6 +581,36 @@ def test_run_query_payload_applies_one_off_settings_after_the_saved_ones_and_rec
         mock.call.run(),
     ]
     steps.record.assert_called_once_with(settings, one_off=["evidence_k"])
+
+
+@pytest.mark.parametrize(
+    ("saved", "one_off", "used"),
+    [
+        ((4, 5), None, (4, 4)),
+        ((10, 5), {"evidence_k": 3}, (3, 3)),
+        # The saved choice is still 5, so more passages for one question bring it back.
+        ((4, 5), {"evidence_k": 10}, (10, 5)),
+        ((10, 5), None, (10, 5)),
+    ],
+)
+def test_paperqa_never_gets_more_sources_than_passages_and_the_answer_records_what_it_got(
+    query_once_module, saved, one_off, used
+):
+    settings = _stub_settings()
+    settings.answer.evidence_k, settings.answer.answer_max_sources = saved
+    response = SimpleNamespace(session=SimpleNamespace(formatted_answer="A", cost=0.0, contexts=[]))
+    query_once_module.build_settings = mock.Mock(return_value=settings)
+    query_once_module.run_or_ensure = mock.Mock(return_value=response)
+    seen = []
+
+    def note(settings, *_args, **_kwargs):
+        seen.append((settings.answer.evidence_k, settings.answer.answer_max_sources))
+
+    query_once_module.run_agent = mock.Mock(side_effect=lambda _docs, _question, settings, **_kwargs: note(settings))
+    with mock.patch.object(query_once_module.settings_groups, "record_answer_settings", side_effect=note):
+        query_once_module.run_query_payload("Q", one_off)
+
+    assert seen == [used, used]
 
 
 def test_run_query_payload_lets_requests_wait_for_the_rate_limiter_before_running_the_question(query_once_module):

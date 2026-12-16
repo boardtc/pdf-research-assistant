@@ -2795,24 +2795,80 @@ def test_source_settings_say_exhaustive_search_ignores_them(pdf_research_assista
 def test_choosing_a_new_number_saves_it_for_the_next_question(pdf_research_assistant_module):
     module = pdf_research_assistant_module
 
-    patched = draw_source_settings(module, typed={"Passages gathered": 20, "Most sources in the answer": 8})
+    patched = draw_source_settings(module, typed={"Passages gathered": 20})
 
-    assert patched["save_value"].call_args_list == [
-        mock.call("evidence_k", 20),
-        mock.call("answer_max_sources", 8),
-    ]
-    # The quality preset above was drawn from the old numbers, so the page is drawn again after each save.
-    assert module.st.rerun.call_count == 2
+    patched["save_value"].assert_called_once_with("evidence_k", 20)
+    # The quality preset above was drawn from the old number, so the page is drawn again after the save.
+    module.st.rerun.assert_called_once_with()
 
 
-def test_most_sources_can_never_be_more_than_the_passages_gathered(pdf_research_assistant_module):
+def type_in_box(module, label, value):
+    """Change a number box as the browser does: its new value is kept, then its on_change is called."""
+    kwargs = _number_box(module, label).kwargs
+    module.st.session_state[kwargs["key"]] = value
+    kwargs["on_change"](*kwargs["args"])
+
+
+def test_choosing_a_new_number_of_sources_saves_it_before_the_page_is_drawn(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    draw_source_settings(module)
+
+    with mock.patch.object(module.saved_settings, "save_value") as save_value:
+        type_in_box(module, "Most sources in the answer", 8)
+
+    save_value.assert_called_once_with("answer_max_sources", 8)
+
+
+def test_most_sources_is_limited_to_the_passages_without_saving_the_limit(pdf_research_assistant_module):
     module = pdf_research_assistant_module
 
-    patched = draw_source_settings(module, typed={"Passages gathered": 3})
+    patched = draw_source_settings(module, settings=_fake_settings(evidence_k=4, answer_max_sources=5))
 
     sources = _number_box(module, "Most sources in the answer")
-    assert (sources.kwargs["max_value"], sources.kwargs["value"]) == (3, 3)
-    assert patched["save_value"].call_args_list == [mock.call("evidence_k", 3), mock.call("answer_max_sources", 3)]
+    assert (sources.kwargs["max_value"], sources.kwargs["value"]) == (4, 4)
+    patched["save_value"].assert_not_called()
+    # A second caption would move the panels below it, and Streamlit closes an open panel that moves.
+    module.st.caption.assert_called_once()
+    note = module.st.caption.call_args.args[0]
+    assert note == f"{module.describe_sources_limit(5, 4)} {module.SOURCE_SETTINGS_NOTE}"
+    assert "4 passages" in note and "Your choice of 5" in note
+
+
+def test_no_limit_is_mentioned_when_every_source_chosen_can_be_used(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_source_settings(module, settings=_fake_settings(evidence_k=5, answer_max_sources=5))
+
+    module.st.caption.assert_called_once_with(module.SOURCE_SETTINGS_NOTE)
+
+
+def test_the_limit_note_counts_one_passage_in_the_singular(pdf_research_assistant_module):
+    assert "only 1 passage is gathered" in pdf_research_assistant_module.describe_sources_limit(5, 1)
+
+
+def test_the_sources_box_starts_again_only_when_the_limit_changes_its_number(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    state = module.st.session_state
+
+    def key_for(passages, sources=5):
+        draw_source_settings(module, settings=_fake_settings(evidence_k=passages, answer_max_sources=sources))
+        box = _number_box(module, "Most sources in the answer").kwargs
+        # The browser keeps the number a box was first drawn with.
+        state.setdefault(box["key"], box["value"])
+        assert state[box["key"]] == box["value"]
+        return box["key"]
+
+    first = key_for(10)
+    assert first == "setting_answer_max_sources_0"
+    assert key_for(12) == first
+    limited = key_for(4)
+    assert limited != first
+    # Lowering the number in the limited box keeps the same box, so a quick second click is not lost.
+    state[limited] = 3
+    assert key_for(4, sources=3) == limited
+    state[limited] = 4
+    back = key_for(10)
+    assert back not in (first, limited)
 
 
 def test_a_current_value_outside_the_limits_is_brought_inside_and_saved(pdf_research_assistant_module):
@@ -3469,6 +3525,66 @@ def test_one_off_sources_can_never_be_more_than_the_one_off_passages(pdf_researc
     sources = _number_box(module, "Most sources in the answer")
     assert (sources.kwargs["max_value"], sources.kwargs["value"]) == (3, 3)
     assert chosen == {"evidence_k": 3, "answer_max_sources": 3}
+    module.st.caption.assert_called_with(module.describe_sources_limit(5, 3))
+
+
+def test_one_off_sources_come_back_when_the_one_off_passages_go_up_again(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    draw_one_off_settings(module)
+    type_in_box(module, "Most sources in the answer", 8)
+
+    # As the page is drawn again after the change, with the box holding the new number.
+    def draw(passages, sources):
+        return draw_one_off_settings(
+            module, typed={"Passages gathered": passages, "Most sources in the answer": sources}
+        )
+
+    assert draw(10, 8) == {"answer_max_sources": 8}
+    assert draw(4, 4) == {"evidence_k": 4, "answer_max_sources": 4}
+    draw(10, 8)
+    assert _number_box(module, "Most sources in the answer").kwargs["value"] == 8
+
+
+def test_switching_the_one_off_settings_off_forgets_the_sources_chosen_there(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    draw_one_off_settings(module)
+    type_in_box(module, "Most sources in the answer", 8)
+
+    draw_one_off_settings(module, switched_on=False)
+    draw_one_off_settings(module)
+
+    assert _number_box(module, "Most sources in the answer").kwargs["value"] == 5
+
+
+def test_one_off_settings_left_alone_change_nothing_while_the_usual_sources_are_limited(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    assert draw_one_off_settings(module, settings=_fake_settings(evidence_k=4, answer_max_sources=5)) == {
+        # No template or grounding is set on these settings, and neither is picked.
+    }
+
+
+def test_more_one_off_passages_lift_the_limit_on_the_usual_sources(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    chosen = draw_one_off_settings(
+        module, settings=_fake_settings(evidence_k=4, answer_max_sources=5), typed={"Passages gathered": 10}
+    )
+
+    assert chosen == {"evidence_k": 10, "answer_max_sources": 5}
+
+
+def test_one_off_sources_equal_to_the_limited_usual_number_are_still_sent(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    # The saved choice is 5, so with 10 passages the question would use 5 unless the 4 is sent too.
+    chosen = draw_one_off_settings(
+        module,
+        settings=_fake_settings(evidence_k=4, answer_max_sources=5),
+        typed={"Passages gathered": 10, "Most sources in the answer": 4},
+    )
+
+    assert chosen == {"evidence_k": 10, "answer_max_sources": 4}
 
 
 def test_one_off_answer_length_offers_a_usual_length_that_is_not_one_of_the_choices(pdf_research_assistant_module):

@@ -208,6 +208,7 @@ def run_query_payload(question: str, one_off: dict | None = None) -> dict:
     try:
         settings = build_settings()
         applied = settings_groups.apply_usable(settings, one_off or {})
+        settings_groups.limit_sources(settings)
         # Search the index as it is. Left on, PaperQA scans the PDF folder before every question and indexes
         # any new PDF there and then; Rebuild the index does that instead, and the page says when it is needed.
         settings.agent.rebuild_index = False

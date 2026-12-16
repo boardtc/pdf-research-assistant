@@ -1,9 +1,12 @@
+import asyncio
 import json
 import subprocess
 import sys
 from unittest import mock
 
 import pytest
+from paperqa import Settings
+from paperqa.agents.search import get_directory_index
 
 from pdf_research_assistant import query_client
 
@@ -169,3 +172,28 @@ def test_discard_does_nothing_without_a_spare(no_spare_process):
     query_client.discard()
 
     assert query_client._spare is None
+
+
+def test_found_no_index_knows_the_error_paperqa_really_raises_for_an_empty_index(tmp_path):
+    papers = tmp_path / "papers"
+    papers.mkdir()
+    settings = Settings(agent={"index": {"paper_directory": papers, "index_directory": tmp_path / "index"}})
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(get_directory_index(settings=settings, build=False))
+
+    assert query_client.found_no_index({"ok": False, "error_type": "RuntimeError", "error": str(raised.value)})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ok": True, "answer": "Index pqa_index_1 was empty, please rebuild it."},
+        {"ok": False},
+        {"ok": False, "error": None},
+        {"ok": False, "error": "Rate limit reached"},
+        {"ok": False, "error": "Could not read it. Index pqa_index_1 was empty, please rebuild it."},
+    ],
+)
+def test_found_no_index_is_false_for_any_other_reply(payload):
+    assert query_client.found_no_index(payload) is False

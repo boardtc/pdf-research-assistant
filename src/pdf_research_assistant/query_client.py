@@ -8,6 +8,7 @@ the question instead, which is as slow as before but otherwise the same.
 """
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -16,6 +17,8 @@ from pathlib import Path
 HELPER = Path(__file__).with_name("query_once.py")
 # Tells query_once.py to read its question from stdin instead of the command line.
 WAIT_FLAG = "--wait"
+# What PaperQA raises for a question when the index for the settings in use lists no PDFs (get_directory_index).
+NO_INDEX_ERROR = re.compile(r"Index \S+ was empty, please rebuild it\.")
 
 # Several browser sessions share one app process, so only one of them may take the spare at a time.
 _lock = threading.Lock()
@@ -60,6 +63,11 @@ def take_process() -> subprocess.Popen:
     if process is None or process.poll() is not None:
         return start_process()
     return process
+
+
+def found_no_index(payload: dict) -> bool:
+    """Return whether a question's reply says it was not run because there is no index for the settings in use."""
+    return not payload.get("ok") and bool(NO_INDEX_ERROR.fullmatch(payload.get("error") or ""))
 
 
 def run(question: str, one_off: dict | None = None) -> subprocess.CompletedProcess:

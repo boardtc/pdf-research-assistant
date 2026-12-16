@@ -31,6 +31,7 @@ from pdf_research_assistant.bootstrap import (
     get_files_to_index,
     get_indexed_doc_count,
     get_missing_listed_files,
+    saved_scope,
     use_library,
 )
 from pdf_research_assistant.saved_answers import LOCK_ATTEMPTS, release_writer
@@ -281,6 +282,12 @@ def clear_failed_documents_from_active_index(index_dir: Path) -> int:
     return removed_count
 
 
+def print_missing_listed(missing: list[str]) -> None:
+    """Name each paper list row whose PDF is not in the PDF folder."""
+    for file_location in missing:
+        print(f"NOT IN FOLDER: {file_location}")
+
+
 async def async_main():
     """Rebuild the PaperQA directory index and print a short before/after status summary."""
     active_index_dir = get_active_index_dir()
@@ -291,8 +298,7 @@ async def async_main():
         print(f"Manifest PDFs: {len(allowed_paths) - len(missing)}")
         if missing:
             print(f"Manifest rows without a PDF in the folder: {len(missing)}")
-        for file_location in missing:
-            print(f"NOT IN FOLDER: {file_location}")
+        print_missing_listed(missing)
     else:
         print("Manifest PDFs: no paper list in use; indexing all PDFs under PAPER_DIR")
     print(f"Indexed before run: {get_indexed_doc_count(index_dir=active_index_dir)}")
@@ -493,6 +499,25 @@ def folder_missing() -> bool:
     return bool(message)
 
 
+def no_pdfs() -> bool:
+    """Say whether the PDF folder holds no PDF this rebuild would index, and print a message saying why when so."""
+    files_in_scope = get_files_in_scope(PAPER_DIR)
+    if files_in_scope:
+        return False
+    print_missing_listed(get_missing_listed_files(files_in_scope))
+    _manifest_scope, recurse = saved_scope()
+    print(rebuild_client.describe_no_pdfs(PAPER_DIR, len(get_allowed_paths()), recurse))
+    print(NOTHING_CHANGED_NOTE)
+    return True
+
+
+def cannot_build() -> int | None:
+    """Return the exit code to stop with when a build would find no PDFs, and so empty the index, or None."""
+    if folder_missing():
+        return rebuild_client.NO_FOLDER_EXIT_CODE
+    return rebuild_client.NO_PDFS_EXIT_CODE if no_pdfs() else None
+
+
 def choose_library(name: str | None) -> libraries.Library:
     """Rebuild the named library instead of the one last chosen in the app, without changing that one (#199).
 
@@ -520,12 +545,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(libraries.describe(FIRST_LIBRARY)))
         return 2
     print(f"Library: {library.name}")
-    if folder_missing():
-        return rebuild_client.NO_FOLDER_EXIT_CODE
+    if (exit_code := cannot_build()) is not None:
+        return exit_code
     files, before = print_estimate()
-    # The estimate reads PDFs, which can take a while, and a build without the folder would empty the index.
-    if folder_missing():
-        return rebuild_client.NO_FOLDER_EXIT_CODE
+    # The estimate reads PDFs, which can take a while, and the folder or its PDFs may have gone since.
+    if (exit_code := cannot_build()) is not None:
+        return exit_code
     asyncio.run(rebuild_counting_costs(files, before))
     if run_state["failed"]:
         return rebuild_client.FAILED_EXIT_CODE

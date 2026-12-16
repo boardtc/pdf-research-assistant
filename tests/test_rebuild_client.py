@@ -150,6 +150,7 @@ def test_collect_result_ends_a_finished_rebuild_and_keeps_its_last_log_lines(tmp
         "ok": True,
         "stopped": False,
         "folder_missing": False,
+        "no_pdfs": False,
         "log_path": str(run["log_path"]),
         "lines": ["Indexed after run: 3", "Failed PDFs: 0"],
         "index_dir": run["index_dir"],
@@ -565,8 +566,55 @@ def test_collect_result_says_whether_the_pdf_folder_was_missing(tmp_path, return
     assert result["stopped"] is False
 
 
-def test_the_missing_folder_exit_code_has_no_other_meaning():
-    codes = [rebuild_client.STOPPED_EXIT_CODE, rebuild_client.FAILED_EXIT_CODE, rebuild_client.NO_FOLDER_EXIT_CODE]
+def test_each_exit_code_has_one_meaning():
+    codes = [
+        rebuild_client.STOPPED_EXIT_CODE,
+        rebuild_client.FAILED_EXIT_CODE,
+        rebuild_client.NO_FOLDER_EXIT_CODE,
+        rebuild_client.NO_PDFS_EXIT_CODE,
+    ]
 
     # 0 is success, 1 a crash and 2 an unknown library.
-    assert len({0, 1, 2, *codes}) == 6
+    assert len({0, 1, 2, *codes}) == 7
+
+
+# A PDF folder that holds no PDF a rebuild would index (#212).
+
+
+@pytest.mark.parametrize(
+    "listed, start",
+    [
+        (1, "The only PDF in the paper list is not in the PDF folder “papers”, so the index can't be rebuilt."),
+        (3, "None of the 3 PDFs in the paper list is in the PDF folder “papers”, so the index can't be rebuilt."),
+    ],
+)
+def test_describe_no_pdfs_says_the_listed_pdfs_are_not_in_the_folder(listed, start):
+    message = rebuild_client.describe_no_pdfs(Path("papers"), listed, recurse=True)
+
+    assert message == f"{start} {rebuild_client.MISSING_LISTED_FIX}"
+
+
+def test_describe_no_pdfs_says_an_unlisted_folder_is_empty():
+    message = rebuild_client.describe_no_pdfs(Path("papers"), 0, recurse=True)
+
+    assert message.startswith("There are no PDFs in the PDF folder “papers” or its subfolders, so the index can't")
+    assert "Search subfolders" not in message
+
+
+def test_describe_no_pdfs_says_when_subfolders_were_not_searched():
+    message = rebuild_client.describe_no_pdfs(Path("papers"), 0, recurse=False)
+
+    assert message.startswith("There are no PDFs in the PDF folder “papers”, so the index can't be rebuilt.")
+    assert "**" not in message
+    assert "turn on Search subfolders" in message
+
+
+@pytest.mark.parametrize("returncode, no_pdfs", [(6, True), (5, False), (4, False), (1, False), (0, False)])
+def test_collect_result_says_whether_there_were_no_pdfs_to_index(tmp_path, returncode, no_pdfs):
+    _start(tmp_path, _process(returncode=returncode))
+
+    result = rebuild_client.collect_result()
+
+    assert result["no_pdfs"] is no_pdfs
+    assert result["ok"] is (returncode == 0)
+    assert result["folder_missing"] is (returncode == 5)

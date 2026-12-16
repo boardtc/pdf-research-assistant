@@ -237,9 +237,9 @@ def imported_pdf_research_assistant(
     bootstrap_module.manifest_exists = mock.Mock(return_value=bool(allowed_paths))
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set(allowed_paths or ()))
     bootstrap_module.get_index_entries = mock.Mock(return_value=set())
-    # Every PDF the paper list names is in the folder unless a test says otherwise.
+    # Every PDF the paper list names is in the folder unless a test says otherwise; without a list, one PDF is.
     bootstrap_module.get_files_in_scope = mock.Mock(
-        return_value=set(allowed_paths or ()) if files_in_scope is None else files_in_scope
+        return_value=set(allowed_paths or ["paper.pdf"]) if files_in_scope is None else files_in_scope
     )
     bootstrap_module.get_missing_listed_files = mock.Mock(
         side_effect=lambda in_scope: sorted(set(allowed_paths or ()) - in_scope)
@@ -1412,7 +1412,7 @@ def test_select_index_status_picks_the_banner_for_each_index_state(
 def test_the_page_says_when_the_pdf_folder_has_pdfs_not_yet_indexed():
     with imported_pdf_research_assistant(indexed_count=2, unindexed_files=["new.pdf"]) as module:
         module.bootstrap.get_unindexed_files.assert_called_once_with(
-            Path(r"C:\index\active-shard"), files_in_scope=set()
+            Path(r"C:\index\active-shard"), files_in_scope={"paper.pdf"}
         )
         warnings = [str(call.args[0]) for call in module.st.warning.call_args_list]
         keys = _button_keys(module)
@@ -1458,7 +1458,7 @@ def test_select_index_status_gives_both_warnings_when_pdfs_are_missing_and_out_o
 def test_the_page_says_when_the_index_holds_pdfs_no_longer_in_scope():
     with imported_pdf_research_assistant(indexed_count=2, out_of_scope_files=["sub/old.pdf"]) as module:
         module.bootstrap.get_out_of_scope_files.assert_called_once_with(
-            Path(r"C:\index\active-shard"), files_in_scope=set()
+            Path(r"C:\index\active-shard"), files_in_scope={"paper.pdf"}
         )
         warnings = [str(call.args[0]) for call in module.st.warning.call_args_list]
         keys = _button_keys(module)
@@ -4008,6 +4008,62 @@ def test_a_rebuild_that_found_no_pdf_folder_says_nothing_was_changed_or_spent(pd
     module.st.info.assert_not_called()
     module.st.caption.assert_not_called()
     module.st.code.assert_called_once_with(FOLDER_MISSING)
+
+
+# A PDF folder that holds no PDF a rebuild would index (#212).
+
+
+@pytest.mark.parametrize("indexed_count", [0, 4])
+def test_no_rebuild_is_offered_when_there_is_no_paper_list_and_the_folder_has_no_pdfs(indexed_count):
+    start = mock.Mock()
+
+    with imported_pdf_research_assistant(
+        app_state=_empty_state() | {"rebuild_pending": True},
+        indexed_count=indexed_count,
+        index_changes={"index": "old", "settings": []},
+        files_in_scope=set(),
+        clicked_keys={"rebuild_confirm"},
+        rebuild_patches={"start": start},
+    ) as module:
+        keys = _button_keys(module)
+        message = module.rebuild_client.describe_no_pdfs(Path(r"D:\papers"), 0, True)
+        assert _shown_errors(module) == [module.escape_markdown(message)]
+        # Every other warning says to rebuild, which would empty the index.
+        assert _shown_warnings(module) == []
+        assert module.st.session_state.rebuild_pending is False
+        captions = [str(call.args[0]) for call in module.st.caption.call_args_list]
+        # Questions search the index, which still holds what it did.
+        assert ("Index available for 4 PDFs in the PDF folder." in captions) is (indexed_count == 4)
+        assert module.st.chat_input.call_args.kwargs["disabled"] is False
+
+    start.assert_not_called()
+    assert not {"rebuild_offer_main", "rebuild_offer_sidebar", "rebuild_confirm"} & set(keys)
+
+
+def test_a_rebuild_that_found_no_pdfs_says_nothing_was_changed_or_spent(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    for widget in (module.st.error, module.st.info, module.st.caption, module.st.code):
+        widget.reset_mock()
+
+    module.render_rebuild_result(
+        {
+            "ok": False,
+            "stopped": False,
+            "folder_missing": False,
+            "no_pdfs": True,
+            "log_path": "x",
+            "lines": ["None of the 2 PDFs"],
+            "index": {"usable": True, "indexed": 3},
+            "pdf_count": 5,
+            "cost": None,
+        }
+    )
+
+    module.st.error.assert_called_once_with(module.REBUILD_NO_PDFS_NOTICE)
+    assert "Nothing was indexed or removed" in module.REBUILD_NO_PDFS_NOTICE
+    module.st.info.assert_not_called()
+    module.st.caption.assert_not_called()
+    module.st.code.assert_called_once_with("None of the 2 PDFs")
 
 
 def test_no_rebuild_is_offered_while_an_exhaustive_search_waits_to_be_confirmed():

@@ -134,9 +134,9 @@ REBUILD_NO_FOLDER_NOTICE = (
     "The index rebuild did not start, because the PDF folder could not be found. Nothing was indexed or removed "
     "from the index, and it cost nothing. The log below names the folder."
 )
-MISSING_LISTED_FIX = (
-    "Put the PDFs back, or correct their paths in the paper list. A path is given from the PDF folder and must "
-    "match exactly, capitals included."
+REBUILD_NO_PDFS_NOTICE = (
+    "The index rebuild did not start, because the PDF folder has no PDFs to index. Nothing was indexed or removed "
+    "from the index, and it cost nothing. The log below says more."
 )
 REBUILD_STOP_LABEL = "Stop rebuild"
 REBUILD_STOP_HELP = (
@@ -900,8 +900,9 @@ def select_index_status(
     Questions search the index as it is and never add or remove PDFs themselves, so the banner says when a
     rebuild is needed first: when there is no index, when the PDF folder has PDFs the index does not list yet,
     or when the index holds PDFs that are no longer in scope. missing_folder is the message for a PDF folder that
-    cannot be found; it takes the place of "Index not found", since a rebuild would do nothing. nothing_in_scope
-    means the paper list names no PDF that is in the folder; describe_missing_listed says so instead.
+    cannot be found, or that has no PDFs while no paper list is in use; it takes the place of "Index not found",
+    since a rebuild would do nothing. nothing_in_scope means the paper list names no PDF that is in the folder;
+    describe_missing_listed says so instead.
     """
     use_manifest_scope = manifest_count > 0 or nothing_in_scope
     folder_status = [("error", escape_markdown(missing_folder))] if missing_folder else []
@@ -937,18 +938,15 @@ def describe_missing_listed(missing_count: int, present_count: int) -> tuple[str
     index holds, so it is an error and the page offers no rebuild.
     """
     if not present_count:
-        none = (
-            "The only PDF in the paper list is not"
-            if missing_count == 1
-            else f"None of the {missing_count} PDFs in the paper list is"
-        )
         return "error", (
-            f"{none} in the PDF folder, so there is nothing to index and no rebuild is offered. {MISSING_LISTED_FIX}"
+            f"{rebuild_client.describe_none_listed(missing_count)} in the PDF folder, so there is nothing to index "
+            f"and no rebuild is offered. {rebuild_client.MISSING_LISTED_FIX}"
         )
     rows, they_are = ("1 row", "it is") if missing_count == 1 else (f"{missing_count} rows", "they are")
     has = "has" if missing_count == 1 else "have"
     return "warning", (
-        f"{rows} in the paper list {has} no PDF in the PDF folder, so {they_are} left out. {MISSING_LISTED_FIX}"
+        f"{rows} in the paper list {has} no PDF in the PDF folder, so {they_are} left out. "
+        f"{rebuild_client.MISSING_LISTED_FIX}"
     )
 
 
@@ -1226,6 +1224,8 @@ def render_rebuild_result(result: dict | None) -> None:
         st.error(f"{REBUILD_STOPPED_UNUSABLE_NOTICE} See `{result['log_path']}`.")
     elif result.get("folder_missing"):
         st.error(REBUILD_NO_FOLDER_NOTICE)
+    elif result.get("no_pdfs"):
+        st.error(REBUILD_NO_PDFS_NOTICE)
     elif result["ok"]:
         st.success(REBUILD_FINISHED_NOTICE)
     else:
@@ -1242,7 +1242,7 @@ def render_rebuild_result(result: dict | None) -> None:
         st.markdown(rebuild_client.describe_cost(result["cost"]))
         if result.get("comparison"):
             st.markdown(rebuild_client.format_comparison(result["cost"], result["comparison"]))
-    elif not result.get("folder_missing"):
+    elif not result.get("folder_missing") and not result.get("no_pdfs"):
         st.caption(REBUILD_COST_MISSING_NOTE)
     if result["lines"]:
         with st.expander(REBUILD_LOG_TITLE):
@@ -2422,6 +2422,9 @@ def main() -> None:
     # Only the rows whose PDF is in the folder count, as the others can never be indexed (#187).
     manifest_count = len(bootstrap.get_allowed_paths()) - len(missing_listed)
     nothing_in_scope = bool(missing_listed) and not manifest_count
+    if not missing_folder and not files_in_scope and not missing_listed:
+        # No paper list is in use and the folder has no PDFs, so it is as good as missing.
+        missing_folder = rebuild_client.describe_no_pdfs(bootstrap.PAPER_DIR, 0, bootstrap.saved_scope()[1])
     # A rebuild would index nothing, and would remove every PDF the index holds.
     no_rebuild = bool(missing_folder) or nothing_in_scope
     unindexed_count = out_of_scope_count = 0

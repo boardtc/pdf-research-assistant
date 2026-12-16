@@ -130,6 +130,10 @@ QUESTION_BOX_STYLE = (
 REBUILD_LOCKED_NOTE ="These cannot be changed while the index is being rebuilt."
 REBUILD_FINISHED_NOTICE = "The index rebuild has finished. This page shows what the index holds now."
 REBUILD_FAILED_NOTICE = "The index rebuild stopped unexpectedly, so the index may be incomplete."
+REBUILD_NO_FOLDER_NOTICE = (
+    "The index rebuild did not start, because the PDF folder could not be found. Nothing was indexed or removed "
+    "from the index, and it cost nothing. The log below names the folder."
+)
 REBUILD_STOP_LABEL = "Stop rebuild"
 REBUILD_STOP_HELP = (
     "Starts no more PDFs. The ones already under way are finished and saved, which can take a minute or two. "
@@ -880,15 +884,23 @@ def describe_out_of_scope(count: int) -> str:
 
 
 def select_index_status(
-    indexed_count: int, manifest_count: int, unindexed_count: int, out_of_scope_count: int = 0
+    indexed_count: int,
+    manifest_count: int,
+    unindexed_count: int,
+    out_of_scope_count: int = 0,
+    missing_folder: str | None = None,
 ) -> list[tuple[str, str]]:
     """Return the index banner as (level, message) pairs; a manifest count of 0 means no manifest.
 
     Questions search the index as it is and never add or remove PDFs themselves, so the banner says when a
     rebuild is needed first: when there is no index, when the PDF folder has PDFs the index does not list yet,
-    or when the index holds PDFs that are no longer in scope.
+    or when the index holds PDFs that are no longer in scope. missing_folder is the message for a PDF folder that
+    cannot be found; it takes the place of "Index not found", since a rebuild would do nothing.
     """
     use_manifest_scope = manifest_count > 0
+    folder_status = [("error", escape_markdown(missing_folder))] if missing_folder else []
+    if indexed_count == 0 and missing_folder:
+        return folder_status
     if indexed_count == 0:
         scope = f" for {manifest_count} manifest PDFs" if use_manifest_scope else ""
         status = [
@@ -909,7 +921,7 @@ def select_index_status(
         status.append(("warning", describe_unindexed(unindexed_count)))
     if out_of_scope_count:
         status.append(("warning", describe_out_of_scope(out_of_scope_count)))
-    return status
+    return status + folder_status
 
 
 def render_index_status(status: list[tuple[str, str]]) -> None:
@@ -1169,6 +1181,8 @@ def render_rebuild_result(result: dict | None) -> None:
         st.success(REBUILD_STOPPED_USABLE_NOTICE.format(count=index["indexed"]))
     elif result.get("stopped"):
         st.error(f"{REBUILD_STOPPED_UNUSABLE_NOTICE} See `{result['log_path']}`.")
+    elif result.get("folder_missing"):
+        st.error(REBUILD_NO_FOLDER_NOTICE)
     elif result["ok"]:
         st.success(REBUILD_FINISHED_NOTICE)
     else:
@@ -1185,7 +1199,7 @@ def render_rebuild_result(result: dict | None) -> None:
         st.markdown(rebuild_client.describe_cost(result["cost"]))
         if result.get("comparison"):
             st.markdown(rebuild_client.format_comparison(result["cost"], result["comparison"]))
-    else:
+    elif not result.get("folder_missing"):
         st.caption(REBUILD_COST_MISSING_NOTE)
     if result["lines"]:
         with st.expander(REBUILD_LOG_TITLE):
@@ -1625,13 +1639,16 @@ def render_changed_note(setting: settings_groups.Setting, changed: dict, index_c
         st.caption(f"Changed. The index {index} was built with `{changed[setting.key]}`.")
 
 
-def render_reindex_settings(settings, index_changes: dict | None = None, busy: bool = False) -> None:
+def render_reindex_settings(
+    settings, index_changes: dict | None = None, busy: bool = False, folder_missing: bool = False
+) -> None:
     """Show each setting that cannot change without rebuilding the index, with a control where it can change.
 
     The controls sit in one form, so several can be changed and saved together; nothing is saved before then.
     index_changes comes from index_record.find_changes; each changed setting also says what it was.
     busy means a rebuild or an exhaustive search is under way or waiting to be confirmed, so no rebuild is
     offered. While a rebuild runs the settings cannot be saved either, because it is using them.
+    folder_missing means the PDF folder cannot be found, so no rebuild is offered.
     """
     rebuilding = rebuild_client.get_run() is not None
     changed = {item["key"]: item["was"] for item in (index_changes or {}).get("settings", [])}
@@ -1657,7 +1674,11 @@ def render_reindex_settings(settings, index_changes: dict | None = None, busy: b
                 if submitted:
                     save_index_settings(chosen, settings)
                 render_index_settings_reset()
-                if not busy and st.button(REBUILD_LABEL, key="rebuild_offer_sidebar", help=REBUILD_HELP):
+                if (
+                    not busy
+                    and not folder_missing
+                    and st.button(REBUILD_LABEL, key="rebuild_offer_sidebar", help=REBUILD_HELP)
+                ):
                     request_rebuild()
             # The settings with no control come last, below the ones that can be saved.
             for setting in settings_groups.REINDEX_SETTINGS:
@@ -2163,7 +2184,7 @@ def render_library_picker(busy: bool) -> None:
 
 
 def render_sidebar(
-    app_state: dict, settings, index_changes: dict | None = None, busy: bool = False
+    app_state: dict, settings, index_changes: dict | None = None, busy: bool = False, folder_missing: bool = False
 ) -> tuple[str, dict]:
     """Show the sidebar: the library, research presets, then settings in two groups; return the search mode and
     one-off changes."""
@@ -2172,7 +2193,7 @@ def render_sidebar(
         st.header("Settings")
         presets_slot = st.container()
     search_mode, one_off = render_instant_settings(settings)
-    render_reindex_settings(settings, index_changes, busy)
+    render_reindex_settings(settings, index_changes, busy, folder_missing)
     render_scope_settings(settings)
     render_usage(app_state)
     # Last, so it reads the choices every control above has saved during this run.
@@ -2350,8 +2371,13 @@ def main() -> None:
     if index_changes:
         index_changes = index_changes | {"name": names.get(index_changes["index"])}
     failed_files = bootstrap.get_failed_files(index_dir=active_index_dir)
-    unindexed_count = len(bootstrap.get_unindexed_files(active_index_dir))
-    out_of_scope_count = len(bootstrap.get_out_of_scope_files(active_index_dir))
+    missing_folder = rebuild_client.describe_missing_folder(bootstrap.PAPER_DIR)
+    # Without the folder there is nothing to compare the index with.
+    unindexed_count = 0 if missing_folder else len(bootstrap.get_unindexed_files(active_index_dir))
+    out_of_scope_count = 0 if missing_folder else len(bootstrap.get_out_of_scope_files(active_index_dir))
+    if missing_folder and st.session_state.get("rebuild_pending"):
+        # The folder went missing at the confirm step, so there is nothing left to confirm.
+        end_rebuild_pending()
     exhaustive_pending = st.session_state.get("exhaustive_pending")
     exhaustive_run = st.session_state.get("exhaustive_run")
     # A rebuild and a question both write to the index, so only one of them goes ahead at a time.
@@ -2359,8 +2385,9 @@ def main() -> None:
     rebuild_busy = rebuilding or bool(st.session_state.get("rebuild_pending"))
     busy = bool(exhaustive_pending or exhaustive_run or rebuild_busy)
     render_index_banner(
-        index_changes,
-        select_index_status(indexed_count, manifest_count, unindexed_count, out_of_scope_count),
+        # The warning about changed settings says to rebuild, which cannot be done without the folder.
+        None if missing_folder else index_changes,
+        select_index_status(indexed_count, manifest_count, unindexed_count, out_of_scope_count, missing_folder),
         rebuilding,
     )
     render_rebuild(
@@ -2368,9 +2395,8 @@ def main() -> None:
         active_index_dir,
         manifest_count,
         indexed_count,
-        out_of_date=index_needs_rebuild(
-            indexed_count, manifest_count, failed_files, unindexed_count, out_of_scope_count
-        ),
+        out_of_date=not missing_folder
+        and index_needs_rebuild(indexed_count, manifest_count, failed_files, unindexed_count, out_of_scope_count),
         busy=busy,
     )
     render_active_index(
@@ -2388,7 +2414,7 @@ def main() -> None:
     query_client.prepare()
     app_state = get_persistent_app_state()
     init_session_state(app_state)
-    search_mode, one_off = render_sidebar(app_state, settings, index_changes, busy)
+    search_mode, one_off = render_sidebar(app_state, settings, index_changes, busy, bool(missing_folder))
     render_answer_search()
     render_history(st.session_state.history)
 

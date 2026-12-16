@@ -30,6 +30,8 @@ STOP_ENV = "PDF_RESEARCH_STOP_FILE"
 STOPPED_EXIT_CODE = 3
 # The rebuild ended with an error before every PDF was indexed; rebuild.py returns the same code.
 FAILED_EXIT_CODE = 4
+# The PDF folder was missing, so nothing was built (#188). 1 is a crash and 2 an unknown library.
+NO_FOLDER_EXIT_CODE = 5
 # The rebuild writes what it really cost to this file, by kind of call; rebuild.py reads the same names.
 COST_NAME = "rebuild.cost.json"
 COST_ENV = "PDF_RESEARCH_COST_FILE"
@@ -56,6 +58,21 @@ def count_pdfs(paper_dir: Path, recurse: bool = True) -> int:
     """Return how many PDFs sit in a folder, in its subfolders too unless recurse is off."""
     paths = Path(paper_dir).rglob("*") if recurse else Path(paper_dir).glob("*")
     return sum(1 for path in paths if path.suffix.lower() == PDF_SUFFIX)
+
+
+def describe_missing_folder(paper_dir: Path) -> str | None:
+    """Return the message naming a PDF folder that does not exist or cannot be reached, or None when it is there.
+
+    A rebuild must not start without its folder: PaperQA would find no PDFs, and so remove every PDF an index
+    already holds.
+    """
+    # os.path.isdir says no for any error, such as a network drive that is offline, where Path.is_dir can raise.
+    if os.path.isdir(paper_dir):
+        return None
+    return (
+        f"The PDF folder “{paper_dir}” doesn't exist or can't be reached, so the index can't be rebuilt. "
+        "Reconnect the drive or synced folder it is on, or correct the library's PDF folder."
+    )
 
 
 def log_path(index_dir: Path) -> Path:
@@ -307,6 +324,7 @@ def collect_result() -> dict | None:
     _state["result"] = {
         "ok": returncode == 0,
         "stopped": returncode == STOPPED_EXIT_CODE,
+        "folder_missing": returncode == NO_FOLDER_EXIT_CODE,
         "log_path": str(run["log_path"]),
         "lines": read_log_tail(run["log_path"]),
         "index_dir": run["index_dir"],

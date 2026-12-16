@@ -292,6 +292,8 @@ def imported_pdf_research_assistant(
                             "collect_result": mock.Mock(return_value=None),
                             "start": mock.Mock(),
                             "count_pdfs": mock.Mock(return_value=0),
+                            # The made-up PDF folder counts as there unless a test says it is missing.
+                            "describe_missing_folder": mock.Mock(return_value=None),
                         }
                         | (rebuild_patches or {})
                     ),
@@ -1784,7 +1786,8 @@ def test_render_instant_settings_returns_the_chosen_mode_and_explains_the_group(
 
 
 def draw_index_settings(
-    module, *, settings=None, changes=None, chosen=None, submitted=False, saved=None, clicked=(), busy=False
+    module, *, settings=None, changes=None, chosen=None, submitted=False, saved=None, clicked=(), busy=False,
+    folder_missing=False,
 ):
     """Draw the library and index settings, with the user choosing values and perhaps clicking a button.
 
@@ -1803,7 +1806,7 @@ def draw_index_settings(
     with mock.patch.multiple(
         module.saved_settings, load=mock.Mock(return_value=saved or {}), save_value=mock.DEFAULT, forget=mock.DEFAULT
     ) as patched:
-        module.render_reindex_settings(settings or _fake_settings(), changes, busy)
+        module.render_reindex_settings(settings or _fake_settings(), changes, busy, folder_missing)
         return patched
 
 
@@ -2247,7 +2250,7 @@ def test_render_sidebar_draws_instant_then_reindex_settings_then_usage_then_rese
         render_usage=steps.usage,
         render_library_picker=steps.library,
     ):
-        assert module.render_sidebar(app_state, settings, CHUNK_CHANGES, True) == ("Exhaustive", {"evidence_k": 3})
+        assert module.render_sidebar(app_state, settings, CHUNK_CHANGES, True, True) == ("Exhaustive", {"evidence_k": 3})
 
     module.st.header.assert_called_once_with("Settings")
     # The presets go in a slot kept under the heading, but are drawn last, after every control has saved.
@@ -2255,7 +2258,7 @@ def test_render_sidebar_draws_instant_then_reindex_settings_then_usage_then_rese
     assert steps.mock_calls == [
         mock.call.library(True),
         mock.call.instant(settings),
-        mock.call.reindex(settings, CHUNK_CHANGES, True),
+        mock.call.reindex(settings, CHUNK_CHANGES, True, True),
         mock.call.scope(settings),
         mock.call.usage(app_state),
         mock.call.presets(slot),
@@ -3799,6 +3802,95 @@ def test_an_up_to_date_index_offers_a_rebuild_in_the_sidebar_only():
     assert "rebuild_offer_sidebar" in keys
 
 
+# A PDF folder that does not exist or cannot be reached (#188).
+
+FOLDER_MISSING = "The PDF folder “D:\\papers” can't be reached."
+
+
+def _folder_missing(**patches):
+    return {"describe_missing_folder": mock.Mock(return_value=FOLDER_MISSING)} | patches
+
+
+def _shown_errors(module):
+    return [str(call.args[0]) for call in module.st.error.call_args_list]
+
+
+def test_a_missing_pdf_folder_is_named_instead_of_index_not_found_and_no_rebuild_is_offered():
+    changes = {"index": "old", "settings": [{"key": "paper_directory", "label": "PDF folder", "was": "a", "now": "b"}]}
+
+    with imported_pdf_research_assistant(
+        indexed_count=0, index_changes=changes, rebuild_patches=_folder_missing()
+    ) as module:
+        module.rebuild_client.describe_missing_folder.assert_called_with(Path(r"D:\papers"))
+        warnings = [str(call.args[0]) for call in module.st.warning.call_args_list]
+        keys = _button_keys(module)
+        assert _shown_errors(module) == [module.escape_markdown(FOLDER_MISSING)]
+
+    # Neither "Index not found" nor the warning about changed settings, which both say to rebuild.
+    assert warnings == []
+    assert "rebuild_offer_main" not in keys
+    assert "rebuild_offer_sidebar" not in keys
+
+
+def test_a_missing_pdf_folder_still_shows_what_an_index_holds_and_leaves_questions_on():
+    with imported_pdf_research_assistant(
+        indexed_count=4, failed_files=["bad.pdf"], rebuild_patches=_folder_missing()
+    ) as module:
+        keys = _button_keys(module)
+        module.st.caption.assert_any_call("Index available for 4 PDFs in the PDF folder.")
+        assert module.escape_markdown(FOLDER_MISSING) in _shown_errors(module)
+        assert module.st.chat_input.call_args.kwargs["disabled"] is False
+        # There is no folder to compare the index with.
+        module.bootstrap.get_unindexed_files.assert_not_called()
+        module.bootstrap.get_out_of_scope_files.assert_not_called()
+
+    assert "rebuild_offer_main" not in keys
+    assert "rebuild_offer_sidebar" not in keys
+
+
+def test_a_pdf_folder_that_goes_missing_at_the_confirm_step_ends_it_without_starting():
+    start = mock.Mock()
+    state = _empty_state() | {"rebuild_pending": True}
+
+    with imported_pdf_research_assistant(
+        app_state=state,
+        indexed_count=0,
+        clicked_keys={"rebuild_confirm"},
+        rebuild_patches=_folder_missing(start=start),
+    ) as module:
+        assert module.st.session_state.rebuild_pending is False
+        assert module.escape_markdown(FOLDER_MISSING) in _shown_errors(module)
+        assert "rebuild_confirm" not in _button_keys(module)
+        # Nothing is waiting any more, so questions and the Library picker are on again.
+        assert module.st.chat_input.call_args.kwargs["disabled"] is False
+
+    start.assert_not_called()
+
+
+def test_a_rebuild_that_found_no_pdf_folder_says_nothing_was_changed_or_spent(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    for widget in (module.st.error, module.st.info, module.st.caption, module.st.code):
+        widget.reset_mock()
+
+    module.render_rebuild_result(
+        {
+            "ok": False,
+            "stopped": False,
+            "folder_missing": True,
+            "log_path": "x",
+            "lines": [FOLDER_MISSING],
+            "index": {"usable": True, "indexed": 3},
+            "pdf_count": 5,
+            "cost": None,
+        }
+    )
+
+    module.st.error.assert_called_once_with(module.REBUILD_NO_FOLDER_NOTICE)
+    module.st.info.assert_not_called()
+    module.st.caption.assert_not_called()
+    module.st.code.assert_called_once_with(FOLDER_MISSING)
+
+
 def test_no_rebuild_is_offered_while_an_exhaustive_search_waits_to_be_confirmed():
     state = _empty_state() | {"exhaustive_pending": {"question": "q", "plan": READY_PLAN}}
 
@@ -4398,6 +4490,16 @@ def test_the_sidebar_offers_no_rebuild_while_the_page_is_busy(pdf_research_assis
     draw_index_settings(module, busy=True)
 
     assert "rebuild_offer_sidebar" not in _button_keys(module)
+
+
+def test_the_sidebar_offers_no_rebuild_while_the_pdf_folder_is_missing(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_index_settings(module, folder_missing=True)
+
+    assert "rebuild_offer_sidebar" not in _button_keys(module)
+    # The settings themselves can still be saved.
+    assert module.st.form_submit_button.call_args.kwargs["disabled"] is False
 
 
 def test_the_sidebar_rebuild_button_asks_for_confirmation(pdf_research_assistant_module):

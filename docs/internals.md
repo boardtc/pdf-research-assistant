@@ -71,7 +71,7 @@ The modules in `src/pdf_research_assistant/`:
 
 ## Environment variables
 
-The app and CLI read settings from environment variables and load values from `.env` when present.
+The app and CLI read settings from environment variables and load values from the `.env` in the project folder when present. A variable that is already set wins over `.env`, and a `.env` in any other folder is ignored, so a copy of the project inside another one (such as a Git worktree) needs its own.
 
 By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the repository root, so the project can be moved without changing code. `PAPER_DIR` can point to any folder on your system using normal paths for your OS. If `manifest.csv` is present, it stores paths relative to that root folder. If `manifest.csv` is absent, the app indexes all PDFs under `PAPER_DIR`.
 

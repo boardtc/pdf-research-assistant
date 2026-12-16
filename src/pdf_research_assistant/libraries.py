@@ -46,7 +46,8 @@ def from_env() -> Library:
     before loading PaperQA."""
     from dotenv import load_dotenv
 
-    load_dotenv()
+    # Only the project's own .env, as in bootstrap (#186).
+    load_dotenv(PROJECT_ROOT / ".env")
     if not os.getenv("PAPER_DIR"):
         raise RuntimeError("PAPER_DIR is not set. Configure it in .env or your environment before running the app.")
     return first_library(

@@ -155,7 +155,7 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_quote_check.py` | Checking that quoted text in an answer is really in the passages read, and unquoting it when it is not |
 | `tests/test_integration_tiny_pdf.py` | The integration tests above |
 | `tests/test_stuck_test_guard.py` | The time limit on each test, fixtures included |
-| `tests/test_pytest_config.py` | The pytest setup itself: a bare `python -m pytest` collects only `tests`, not copies of the project in worktrees, and the tests use LiteLLM's own price list |
+| `tests/test_pytest_config.py` | The pytest setup itself: a bare `python -m pytest` collects only `tests`, not copies of the project in worktrees, the tests use LiteLLM's own price list, and no `.env`, real key or real folder reaches them |
 
 ### Shared setup in `conftest.py`
 
@@ -163,6 +163,7 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 
 - It points `saved_settings.SETTINGS_PATH` and `local_llm.CONFIG_PATH` at files in a temporary folder for the whole run, so your own `saved_settings.json` and `local_llm.json` never change what the tests see, and the tests never write over them.
 - It ends the whole run if any single test takes longer than 10 minutes, printing where every thread was, so a stuck test fails the pre-push hook or CI instead of holding it for hours. The limit covers each test's whole turn, including setting up the module and session fixtures the first test of a module waits for, such as the tiny-PDF index build. Set `PDF_RESEARCH_ASSISTANT_TEST_TIME_LIMIT` to a number of seconds to change the limit, or to `0` to turn it off (for example while stepping through a test in a debugger). The hooks live in `tests/stuck_test_guard.py`, which `conftest.py` loads.
+- It sets a fake `OPENAI_API_KEY`, unsets `PAPER_DIR`, `INDEX_DIR` and `MANIFEST_PATH`, and sets `PYTHON_DOTENV_DISABLED` so no `.env` is loaded, in the tests or in processes they start. A test that forgot to fake a model call fails instead of spending money. A test about loading `.env` removes `PYTHON_DOTENV_DISABLED` for itself.
 - It sets `LITELLM_LOCAL_MODEL_COST_MAP=True` before anything imports LiteLLM, so the tests use the price list that comes with LiteLLM instead of downloading it. That keeps the run off the network and makes collecting the tests about 15 seconds quicker. Set it to `False` first to test against the latest list.
 
 ### The app test harness

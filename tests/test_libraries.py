@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -194,3 +196,40 @@ def test_from_env_uses_the_project_folder_for_an_unset_index_and_paper_list(env_
 def test_from_env_says_when_paper_dir_is_not_set(env_setup):
     with pytest.raises(RuntimeError, match="PAPER_DIR is not set"):
         libraries.from_env()
+
+
+@pytest.fixture
+def project_in_a_project(env_setup, monkeypatch):
+    """A project folder inside another one, as a worktree is, with the real `.env` loading switched back on."""
+    import dotenv
+
+    monkeypatch.setattr(dotenv, "load_dotenv", dotenv.main.load_dotenv)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    inner = env_setup / "outer" / "worktrees" / "inner"
+    inner.mkdir(parents=True)
+    (env_setup / "outer" / ".env").write_text("PAPER_DIR=outer-papers\nINDEX_DIR=outer-index\n", encoding="utf-8")
+    monkeypatch.setattr(libraries, "PROJECT_ROOT", inner)
+    # Any variable the .env sets is put back after the test.
+    with mock.patch.dict(os.environ):
+        yield inner
+
+
+def test_from_env_reads_the_projects_own_env_file(project_in_a_project):
+    (project_in_a_project / ".env").write_text("PAPER_DIR=own-papers\n", encoding="utf-8")
+
+    library = libraries.from_env()
+
+    assert library.paper_dir == Path("own-papers")
+    assert library.index_dir == project_in_a_project / "index"
+
+
+def test_from_env_ignores_an_env_file_in_a_folder_above_the_project(project_in_a_project):
+    with pytest.raises(RuntimeError, match="PAPER_DIR is not set"):
+        libraries.from_env()
+
+
+def test_from_env_keeps_a_variable_that_is_already_set(project_in_a_project, monkeypatch):
+    (project_in_a_project / ".env").write_text("PAPER_DIR=own-papers\n", encoding="utf-8")
+    monkeypatch.setenv("PAPER_DIR", "set-papers")
+
+    assert libraries.from_env().paper_dir == Path("set-papers")

@@ -2,6 +2,7 @@ import importlib
 import os
 import pickle
 import shutil
+import subprocess
 import sys
 import uuid
 import zlib
@@ -100,6 +101,77 @@ def bootstrap_module(workspace_tmp_path):
                 ):
                     yield module
             sys.modules.pop("pdf_research_assistant.bootstrap", None)
+
+
+def test_bootstrap_loads_only_the_projects_own_env_file(bootstrap_module):
+    bootstrap_module.load_dotenv.assert_called_once_with(PROJECT_ROOT / ".env")
+
+
+@pytest.fixture
+def copy_in_a_project(tmp_path):
+    """A copy of the project inside another project that has a `.env`, as a worktree is, and a way to run code in it."""
+    outer = tmp_path / "outer"
+    copy = outer / "worktrees" / "copy"
+    shutil.copytree(
+        PROJECT_ROOT / "src" / "pdf_research_assistant",
+        copy / "src" / "pdf_research_assistant",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (outer / ".env").write_text("OPENAI_API_KEY=outer-key\nPAPER_DIR=outer-papers\n", encoding="utf-8")
+    env = {name: value for name, value in os.environ.items() if name not in {
+        "OPENAI_API_KEY", "PAPER_DIR", "INDEX_DIR", "MANIFEST_PATH", "PYTHON_DOTENV_DISABLED", "LITELLM_MODE",
+    }}
+    env["PYTHONPATH"] = str(copy / "src")
+
+    def run(*command, **extra):
+        result = subprocess.run(
+            [sys.executable, *command], cwd=copy, env={**env, **extra}, capture_output=True, text=True, timeout=300
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    return SimpleNamespace(folder=copy, run=run)
+
+
+def test_importing_bootstrap_ignores_an_env_file_in_a_folder_above_the_project(copy_in_a_project):
+    # A script, because python-dotenv then searches up from bootstrap.py's own folder.
+    script = copy_in_a_project.folder / "check.py"
+    script.write_text(
+        "import os\n"
+        "try:\n"
+        "    import pdf_research_assistant.bootstrap\n"
+        "except RuntimeError as exc:\n"
+        "    print(exc)\n"
+        "print(os.getenv('OPENAI_API_KEY'))\n",
+        encoding="utf-8",
+    )
+
+    output = copy_in_a_project.run(str(script)).splitlines()
+
+    assert output[-2].startswith("PAPER_DIR is not set")
+    assert output[-1] == "None"
+
+
+def test_litellm_does_not_load_an_env_file_from_a_folder_above_the_project(copy_in_a_project):
+    # LiteLLM loads a .env of its own accord when imported. Under `python -c`, a debugger or coverage the search
+    # starts from the current folder.
+    code = "import os, pdf_research_assistant, litellm; print(os.getenv('OPENAI_API_KEY'), os.getenv('PAPER_DIR'))"
+
+    assert copy_in_a_project.run("-c", code).splitlines()[-1] == "None None"
+
+
+def test_importing_bootstrap_reads_the_projects_own_env_file_and_keeps_variables_already_set(copy_in_a_project):
+    (copy_in_a_project.folder / ".env").write_text(
+        "OPENAI_API_KEY=own-key\nPAPER_DIR=own-papers\nINDEX_DIR=own-index\n", encoding="utf-8"
+    )
+    code = (
+        "import os; from pdf_research_assistant import bootstrap as b;"
+        "print(os.getenv('OPENAI_API_KEY'), b.ENV_PAPER_DIR, b.ENV_INDEX_DIR)"
+    )
+
+    output = copy_in_a_project.run("-c", code, INDEX_DIR="set-index")
+
+    assert output.splitlines()[-1] == "own-key own-papers set-index"
 
 
 def test_sanitize_proxy_environment_leaves_environment_unchanged_when_no_proxy_variables_are_set(bootstrap_module):

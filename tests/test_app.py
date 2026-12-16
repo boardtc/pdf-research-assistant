@@ -542,6 +542,21 @@ def test_escape_dollars_leaves_text_without_dollars_alone(pdf_research_assistant
     assert pdf_research_assistant_module.escape_dollars("No money here") == "No money here"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"Paid $5. Report: `\\pc\c$\runs`", r"Paid \$5. Report: `\\pc\c$\runs`"),
+        ("``a ` $b`` then $5", r"``a ` $b`` then \$5"),
+        ("a stray ` then $5", r"a stray ` then \$5"),
+        (r"\`$5 and $6`", r"\`\$5 and \$6`"),
+        ("`$5\n\n$6`", "`\\$5\n\n\\$6`"),
+    ],
+)
+def test_escape_dollars_leaves_code_formatting_alone(pdf_research_assistant_module, text, expected):
+    # Markdown shows a backslash inside code as typed, so escaping there would change what is shown.
+    assert pdf_research_assistant_module.escape_dollars(text) == expected
+
+
 def test_pending_plan_escapes_dollar_amounts():
     state = _empty_state() | {"exhaustive_pending": {"question": "Cost of $5 and $6?", "plan": READY_PLAN}}
 
@@ -581,6 +596,7 @@ def test_finished_search_records_result_cost_and_report(tmp_path):
     with imported_pdf_research_assistant(app_state=state) as module:
         item = module.st.session_state.history[-1]
         assert "Actual cost" in item["content"]
+        assert f"Report: `{tmp_path / 'report.md'}`" in item["content"]
         assert item["cost"] == 0.5
         assert item["report_path"] == str(tmp_path / "report.md")
         assert module.st.session_state.total_cost == 0.5
@@ -595,6 +611,7 @@ def test_crashed_search_says_so_and_counts_saved_cost(tmp_path):
     with imported_pdf_research_assistant(app_state=state) as module:
         item = module.st.session_state.history[-1]
         assert "stopped unexpectedly" in item["content"]
+        assert f"`{tmp_path}`" in item["content"]
         assert item["cost"] == 0.25
         assert "report_path" not in item
         assert module.st.session_state.exhaustive_run is None

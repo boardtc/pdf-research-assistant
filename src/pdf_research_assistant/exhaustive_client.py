@@ -9,6 +9,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from pdf_research_assistant.costs import format_cost
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = PROJECT_ROOT / "exhaustive_runs"
 HELPER = Path(__file__).with_name("exhaustive.py")
@@ -43,8 +45,18 @@ def can_run(plan: dict) -> bool:
 
 
 def format_usd(amount: float) -> str:
-    """Format a cost, keeping small amounts from rounding to $0.00."""
-    return f"${amount:.2f}" if amount >= 0.01 else f"${amount:.4f}"
+    """Format an estimated cost to the cent, or as the app's other costs when it is below a cent."""
+    return f"${amount:.2f}" if amount >= 0.01 else format_cost(amount)
+
+
+def format_runtime(seconds: float) -> str:
+    """Show how long a run took, in seconds below a minute."""
+    return f"{seconds:.1f} seconds" if round(seconds, 1) < 60 else f"{seconds / 60:.1f} minutes"
+
+
+def format_path(path: Path, markdown: bool) -> str:
+    """Show a path exactly: Markdown drops a backslash before punctuation unless the path is in code formatting."""
+    return f"`{path}`" if markdown else str(path)
 
 
 def describe_plan(plan: dict) -> list[str]:
@@ -118,8 +130,11 @@ def read_summary(output_dir: Path) -> dict | None:
         return None
 
 
-def describe_result(summary: dict, output_dir: Path) -> list[str]:
-    """Describe a finished run, leading with anything that makes it incomplete."""
+def describe_result(summary: dict, output_dir: Path, markdown: bool = False) -> list[str]:
+    """Describe a finished run, leading with anything that makes it incomplete.
+
+    The lines are plain text for the command line, or Markdown for the page.
+    """
     lines = []
     if summary["stopped_early"]:
         lines.append(f"This run did not finish. {summary['stop_reason']}")
@@ -130,15 +145,16 @@ def describe_result(summary: dict, output_dir: Path) -> list[str]:
     lines.extend(
         [
             f"{relevant} of {summary['paper_count']} papers have relevant evidence.",
-            f"Actual cost: ${summary['cost_usd']:.4f}.{cost_note}",
-            f"Runtime: {summary['runtime_seconds'] / 60:.1f} minutes",
-            f"Report: {output_dir / 'report.md'}",
+            f"Actual cost: {format_cost(summary['cost_usd'])}.{cost_note}",
+            f"Runtime: {format_runtime(summary['runtime_seconds'])}",
+            f"Report: {format_path(output_dir / 'report.md', markdown)}",
         ]
     )
     return lines
 
 
-def describe_crash(output_dir: Path) -> str:
-    """Describe a run that ended without a summary."""
+def describe_crash(output_dir: Path, markdown: bool = False) -> str:
+    """Describe a run that ended without a summary, as plain text or as Markdown for the page."""
     finished = count_finished_papers(output_dir)
-    return f"The exhaustive search stopped unexpectedly. {finished} papers were saved in {output_dir}. See run.log there."
+    folder = format_path(output_dir, markdown)
+    return f"The exhaustive search stopped unexpectedly. {finished} papers were saved in {folder}. See run.log there."

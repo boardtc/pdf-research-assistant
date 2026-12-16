@@ -143,6 +143,14 @@ def test_describe_plan_shows_small_costs_instead_of_rounding_to_zero(client):
     assert "Estimated cost: $0.0021 to $0.0035, typically $0.0028" in client.describe_plan(plan)
 
 
+def test_describe_plan_says_less_than_when_an_estimate_would_round_to_zero(client):
+    plan = _plan(cost_usd={"low": 0.00001, "typical": 0.00002, "high": 0.0003})
+
+    assert (
+        "Estimated cost: less than $0.0001 to $0.0003, typically less than $0.0001" in client.describe_plan(plan)
+    )
+
+
 def test_describe_plan_omits_the_unsearchable_line_when_every_paper_is_ready(client):
     plan = _plan(status_counts={"loadable": 3})
 
@@ -235,6 +243,44 @@ def test_describe_result_shows_outcome_cost_time_and_report(client, workspace_tm
     assert str(workspace_tmp_path / "report.md") in text
 
 
+def test_describe_result_uses_the_app_cost_format(client, workspace_tmp_path):
+    lines = client.describe_result(_summary(cost_usd=0.00002), workspace_tmp_path)
+
+    assert "Actual cost: less than $0.0001." in lines
+
+
+RUN_DIR = Path("C:/projects/.hidden/_runs")
+
+
+def test_describe_result_gives_the_plain_report_path_by_default(client):
+    assert client.describe_result(_summary(), RUN_DIR)[-1] == f"Report: {RUN_DIR / 'report.md'}"
+
+
+def test_describe_result_puts_the_report_path_in_code_formatting_for_markdown(client):
+    lines = client.describe_result(_summary(), RUN_DIR, markdown=True)
+
+    assert lines[-1] == f"Report: `{RUN_DIR / 'report.md'}`"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (0.3, "0.3 seconds"),
+        (42, "42.0 seconds"),
+        (59.94, "59.9 seconds"),
+        (59.96, "1.0 minutes"),
+        (60, "1.0 minutes"),
+        (150, "2.5 minutes"),
+    ],
+)
+def test_format_runtime_shows_seconds_below_a_minute(client, seconds, expected):
+    assert client.format_runtime(seconds) == expected
+
+
+def test_describe_result_shows_a_short_run_in_seconds(client, workspace_tmp_path):
+    assert "Runtime: 4.2 seconds" in client.describe_result(_summary(runtime_seconds=4.2), workspace_tmp_path)
+
+
 def test_describe_result_leads_with_an_early_stop(client, workspace_tmp_path):
     lines = client.describe_result(_summary(stopped_early=True, stop_reason="Stopped."), workspace_tmp_path)
 
@@ -276,4 +322,8 @@ def test_describe_crash_says_what_was_saved_and_where(client, workspace_tmp_path
 
     assert "stopped unexpectedly" in text
     assert "1 papers were saved" in text
-    assert str(workspace_tmp_path) in text
+    assert f"saved in {workspace_tmp_path}. See" in text
+
+
+def test_describe_crash_puts_the_folder_in_code_formatting_for_markdown(client):
+    assert f"saved in `{RUN_DIR}`. See" in client.describe_crash(RUN_DIR, markdown=True)

@@ -47,6 +47,8 @@ from pdf_research_assistant.estimate import (
     get_tokens_per_minute,
 )
 from pdf_research_assistant.bootstrap import FAILED_DOCUMENT_ADD_ID
+from pdf_research_assistant.costs import format_cost
+from pdf_research_assistant.exhaustive_client import format_runtime
 
 STATUS_LOADABLE = "loadable"
 STATUS_FAILED = "failed_to_index"
@@ -692,8 +694,8 @@ def format_totals(summary: dict) -> list[str]:
         *(f"- {label}: {summary['status_counts'][status]}" for status, label in STATUS_LABELS.items() if status in summary["status_counts"]),
         *(f"- {label}: {summary['tier_counts'][tier]}" for tier, label in TIER_LABELS.items() if tier in summary["tier_counts"]),
         f"- Possible misses: {summary['possible_miss_count']}",
-        f"- Cost: ${summary['cost_usd']:.4f}.{cost_note}",
-        f"- Runtime: {summary['runtime_seconds'] / 60:.1f} minutes",
+        f"- Cost: {format_cost(summary['cost_usd'])}.{cost_note}",
+        f"- Runtime: {format_runtime(summary['runtime_seconds'])}",
         "",
     ]
     return lines

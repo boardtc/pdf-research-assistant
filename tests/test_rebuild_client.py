@@ -149,6 +149,7 @@ def test_collect_result_ends_a_finished_rebuild_and_keeps_its_last_log_lines(tmp
     assert result == {
         "ok": True,
         "stopped": False,
+        "folder_missing": False,
         "log_path": str(run["log_path"]),
         "lines": ["Indexed after run: 3", "Failed PDFs: 0"],
         "index_dir": run["index_dir"],
@@ -532,3 +533,40 @@ def test_collect_result_reads_the_comparison(tmp_path):
     rebuild_client.cost_path(run["index_dir"]).write_text(json.dumps(COSTS | comparison), encoding="utf-8")
 
     assert rebuild_client.collect_result()["comparison"] == comparison
+
+
+# A PDF folder that does not exist or cannot be reached (#188).
+
+
+def test_describe_missing_folder_is_none_for_a_folder_that_is_there(tmp_path):
+    assert rebuild_client.describe_missing_folder(tmp_path) is None
+
+
+def test_describe_missing_folder_names_a_folder_that_is_not_there(tmp_path):
+    message = rebuild_client.describe_missing_folder(tmp_path / "nowhere")
+
+    assert message.startswith(f"The PDF folder “{tmp_path / 'nowhere'}” doesn't exist or can't be reached")
+
+
+def test_describe_missing_folder_names_a_path_that_is_a_file(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"%PDF")
+
+    assert str(tmp_path / "a.pdf") in rebuild_client.describe_missing_folder(tmp_path / "a.pdf")
+
+
+@pytest.mark.parametrize("returncode, missing", [(5, True), (4, False), (1, False), (0, False)])
+def test_collect_result_says_whether_the_pdf_folder_was_missing(tmp_path, returncode, missing):
+    _start(tmp_path, _process(returncode=returncode))
+
+    result = rebuild_client.collect_result()
+
+    assert result["folder_missing"] is missing
+    assert result["ok"] is (returncode == 0)
+    assert result["stopped"] is False
+
+
+def test_the_missing_folder_exit_code_has_no_other_meaning():
+    codes = [rebuild_client.STOPPED_EXIT_CODE, rebuild_client.FAILED_EXIT_CODE, rebuild_client.NO_FOLDER_EXIT_CODE]
+
+    # 0 is success, 1 a crash and 2 an unknown library.
+    assert len({0, 1, 2, *codes}) == 6

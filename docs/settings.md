@@ -323,7 +323,7 @@ Under the title, the page names the active index and the paper list in use. Pape
 
 ### Rebuild the index
 
-From the app, click **Rebuild the index**. The button appears at the top of the page whenever the index is out of date: it is empty, which includes having just saved new index settings, it is missing PDFs from the paper list, the PDF folder has PDFs it does not list yet, or some PDFs failed to index. It is always under **Library and index settings** in the sidebar as well, for when you have changed a PDF that is already indexed.
+From the app, click **Rebuild the index**. The button appears at the top of the page whenever the index is out of date: it is empty, which includes having just saved new index settings, it is missing PDFs from the paper list, the PDF folder has PDFs it does not list yet, or some PDFs failed to index. It is always under **Library and index settings** in the sidebar as well, for when you have changed a PDF that is already indexed. Neither button is shown while the PDF folder can't be found (see [When the PDF folder is missing](#when-the-pdf-folder-is-missing)).
 
 Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index fails straight away, at no cost.
 
@@ -339,6 +339,10 @@ The rebuild carries on if you close the page, and a reloaded page picks its prog
 If PaperQA reports that a PDF is empty but the file opens normally, it may be image-only and need OCR before it can be indexed.
 
 On Windows, writing the search index now and then fails with `Access is denied` on one of its new files. The rebuild then lets go of the failed writer, adds the PDFs not yet saved to a new one, and tries again, up to 5 times; each retry is a `Writing the index failed; trying again` line in the log. If the build still stops early, the log ends with how many PDFs are not indexed yet, `pdf-research-rebuild` exits with code 4, and the page says how many of the PDFs the index holds. Rebuilding again carries on from there.
+
+#### When the PDF folder is missing
+
+If the library's PDF folder doesn't exist or can't be reached, such as one on an unplugged drive or a synced folder that is offline, the page names the folder and offers no rebuild. `pdf-research-rebuild` prints the same message before the estimate and exits with code 5. Nothing is indexed and nothing is removed, so an index you already have stays as it is, and questions can still search it. Reconnect the drive or correct the folder, then reload the page.
 
 #### The rebuild estimate
 

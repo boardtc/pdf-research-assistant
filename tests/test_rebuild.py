@@ -73,8 +73,14 @@ def rebuild_index_module():
     ):
         sys.modules.pop("pdf_research_assistant.rebuild", None)
         module = importlib.import_module("pdf_research_assistant.rebuild")
-        # Never write a record of the index during tests.
-        with mock.patch.object(module, "index_record"):
+        real_check = module.rebuild_client.describe_missing_folder
+        # Never write a record of the index during tests. The made-up folder "papers" counts as there; any other
+        # folder is really looked for.
+        with mock.patch.object(module, "index_record"), mock.patch.object(
+            module.rebuild_client,
+            "describe_missing_folder",
+            side_effect=lambda folder: None if folder == Path("papers") else real_check(folder),
+        ):
             yield module
         sys.modules.pop("pdf_research_assistant.rebuild", None)
 
@@ -1779,4 +1785,62 @@ def test_rebuild_unknown_library_lists_the_libraries_and_exits_with_an_error(reb
 
     assert exit_code == 2
     assert printed == ["There is no library called “Course C”.", "Libraries:\n- papers (last chosen in the app)\n- Course B"]
+    fake.asyncio_run.assert_not_called()
+
+
+# A PDF folder that does not exist or cannot be reached (#188). PaperQA would index nothing, and remove every PDF
+# from an index it already has.
+
+
+def test_main_stops_before_the_estimate_when_the_pdf_folder_is_missing(rebuild_with_libraries, workspace_tmp_path):
+    fake = rebuild_with_libraries
+    fake.module.PAPER_DIR = workspace_tmp_path / "nowhere"
+
+    exit_code, printed = _rebuild(fake, [])
+
+    assert exit_code == fake.module.rebuild_client.NO_FOLDER_EXIT_CODE == 5
+    assert printed[0] == "Library: papers"
+    assert str(workspace_tmp_path / "nowhere") in printed[1]
+    assert printed[2:] == [fake.module.NOTHING_CHANGED_NOTE]
+    fake.module.print_estimate.assert_not_called()
+    fake.asyncio_run.assert_not_called()
+
+
+def test_main_checks_the_pdf_folder_of_the_library_it_was_given(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    fake.course_b.paper_dir.rmdir()
+
+    exit_code, printed = _rebuild(fake, ["--library", "Course B"])
+
+    assert exit_code == 5
+    assert printed[0] == "Library: Course B"
+    assert str(fake.course_b.paper_dir) in printed[1]
+    fake.asyncio_run.assert_not_called()
+
+
+def test_main_rebuilds_a_library_whose_folder_is_there_when_the_last_chosen_ones_is_missing(
+    rebuild_with_libraries, workspace_tmp_path
+):
+    fake = rebuild_with_libraries
+    fake.module.PAPER_DIR = workspace_tmp_path / "nowhere"
+
+    exit_code, _printed = _rebuild(fake, ["--library", "Course B"])
+
+    assert exit_code == 0
+    fake.asyncio_run.assert_called_once()
+
+
+def test_main_builds_nothing_when_the_pdf_folder_goes_missing_during_the_estimate(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+
+    def estimate_then_unplug():
+        fake.course_b.paper_dir.rmdir()
+        return [], None
+
+    fake.module.print_estimate.side_effect = estimate_then_unplug
+
+    exit_code, printed = _rebuild(fake, ["--library", "Course B"])
+
+    assert exit_code == 5
+    assert str(fake.course_b.paper_dir) in printed[1]
     fake.asyncio_run.assert_not_called()

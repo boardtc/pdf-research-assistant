@@ -76,6 +76,16 @@ def picker(page):
     return next(box for box in page.sidebar.selectbox if box.label == "Library")
 
 
+def fake_estimate():
+    from pdf_research_assistant.rebuild_estimate import RebuildEstimate
+
+    return RebuildEstimate(
+        pdfs=1, read=1, pages=1, embedding_model="text-embedding-3-small", embedding_tokens=100, embedding_cost=0.0,
+        citation_pdfs=0, citation_model="gpt-4o-mini", citation_cost=0.0, enrichment_model=None, pictures=0,
+        enrichment_cost=0.0, seconds=1.0,
+    )
+
+
 def add_library(page, name, folder):
     for label, value in (("Library name", name), ("PDF folder", str(folder))):
         next(box for box in page.sidebar.text_input if box.label == label).set_value(value)
@@ -110,14 +120,9 @@ def test_after_switching_the_page_shows_only_the_chosen_library(two_libraries):
     assert "1 PDF in the PDF folder is not in the index yet" in shown
     assert str(two_libraries["second"]) in shown
 
-    from pdf_research_assistant.rebuild_estimate import RebuildEstimate
-
-    fake = RebuildEstimate(
-        pdfs=1, read=1, pages=1, embedding_model="text-embedding-3-small", embedding_tokens=100, embedding_cost=0.0,
-        citation_pdfs=0, citation_model="gpt-4o-mini", citation_cost=0.0, enrichment_model=None, pictures=0,
-        enrichment_cost=0.0, seconds=1.0,
-    )
-    with mock.patch("pdf_research_assistant.rebuild_estimate.estimate_files", return_value=fake) as estimate:
+    with mock.patch(
+        "pdf_research_assistant.rebuild_estimate.estimate_files", return_value=fake_estimate()
+    ) as estimate:
         next(button for button in page.button if button.label == "Rebuild the index").click()
         page.run()
     assert estimate.call_args.args[1] == two_libraries["second"]
@@ -140,6 +145,52 @@ def test_after_switching_the_page_shows_only_the_chosen_library(two_libraries):
 
     # A reload keeps the library chosen.
     assert picker(open_page()).value == "course a"
+
+
+def test_a_library_whose_folder_is_missing_says_so_and_switching_back_works(two_libraries, monkeypatch):
+    from pdf_research_assistant import rebuild_client, rebuild_estimate
+
+    monkeypatch.setattr(rebuild_estimate, "estimate_files", mock.Mock(return_value=fake_estimate()))
+    start = mock.Mock()
+    monkeypatch.setattr(rebuild_client, "start", start)
+    # Library A has a PDF to add, so the page offers a rebuild for it.
+    (two_libraries["root"] / "course a" / "a2.pdf").write_bytes(b"%PDF-1.4")
+    page = open_page()
+    add_library(page, "Course B", two_libraries["second"])
+    second_index = two_libraries["bootstrap"].get_active_index_dir()
+    write_index(second_index, {"b1.pdf": "b1"})
+    before = (second_index / "files.zip").read_bytes()
+    next(button for button in page.button if button.label == "Rebuild the index").click()
+    page.run()
+    assert "Start paid rebuild" in [button.label for button in page.button]
+
+    # Unplugged at the confirm step.
+    shutil.move(two_libraries["second"], two_libraries["root"] / "unplugged")
+    next(button for button in page.button if button.label == "Start paid rebuild").click()
+    page.run()
+    assert not page.exception
+    start.assert_not_called()
+    errors = [item.value.replace("\\", "") for item in page.error]
+    assert any(str(two_libraries["second"]).replace("\\", "") in error for error in errors)
+    assert "Index available for 1 PDFs" in texts(page)
+    labels = [button.label for button in page.button]
+    assert "Rebuild the index" not in labels and "Start paid rebuild" not in labels
+    assert (second_index / "files.zip").read_bytes() == before
+
+    picker(page).set_value("course a")
+    page.run()
+    assert "can't be reached" not in texts(page)
+    assert "Rebuild the index" in [button.label for button in page.button]
+
+    picker(page).set_value("Course B")
+    page.run()
+    assert "can't be reached" in texts(page)
+
+    # Plugged in again.
+    shutil.move(two_libraries["root"] / "unplugged", two_libraries["second"])
+    page.run()
+    assert "can't be reached" not in texts(page)
+    assert "Rebuild the index" in [button.label for button in page.button]
 
 
 def test_a_question_after_switching_runs_with_the_new_librarys_settings(two_libraries, monkeypatch):

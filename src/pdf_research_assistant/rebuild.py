@@ -51,6 +51,7 @@ enriching = contextvars.ContextVar("enriching", default=False)
 # The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
 reading_pdf = contextvars.ContextVar("reading_pdf", default=None)
 ESTIMATE_HEADING = "Rough estimate before starting:"
+NOTHING_CHANGED_NOTE = "Nothing was indexed, and nothing was removed from the index."
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
 
@@ -475,6 +476,15 @@ def print_estimate():
     return files, result
 
 
+def folder_missing() -> bool:
+    """Say whether the PDF folder is missing, and print a message naming it when it is."""
+    message = rebuild_client.describe_missing_folder(PAPER_DIR)
+    if message:
+        print(message)
+        print(NOTHING_CHANGED_NOTE)
+    return bool(message)
+
+
 def choose_library(name: str | None) -> libraries.Library:
     """Rebuild the named library instead of the one last chosen in the app, without changing that one (#199).
 
@@ -502,7 +512,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(libraries.describe(FIRST_LIBRARY)))
         return 2
     print(f"Library: {library.name}")
+    if folder_missing():
+        return rebuild_client.NO_FOLDER_EXIT_CODE
     files, before = print_estimate()
+    # The estimate reads PDFs, which can take a while, and a build without the folder would empty the index.
+    if folder_missing():
+        return rebuild_client.NO_FOLDER_EXIT_CODE
     asyncio.run(rebuild_counting_costs(files, before))
     if run_state["failed"]:
         return rebuild_client.FAILED_EXIT_CODE

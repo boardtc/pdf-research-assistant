@@ -1198,7 +1198,7 @@ def test_rebuild_counting_costs_still_reports_the_cost_when_the_rebuild_fails(re
 def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild_index_module):
     module = rebuild_index_module
     module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
-    result = mock.Mock()
+    result = mock.Mock(identical=None)
 
     with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result) as estimate_files:
         with mock.patch.object(module.rebuild_estimate, "describe", return_value=["line one", "line two"]):
@@ -1207,7 +1207,9 @@ def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild
 
     module.get_files_to_index.assert_called_once_with(module.get_active_index_dir())
     # Which PDFs PaperQA must read a citation for comes from the paper list PaperQA itself is given.
-    estimate_files.assert_called_once_with(module.settings, Path("papers"), ["new.pdf"], local=False)
+    estimate_files.assert_called_once_with(
+        module.settings, Path("papers"), ["new.pdf"], local=False, in_scope={"paper_a.pdf", "paper_b.pdf"}
+    )
     assert print_mock.call_args_list == [
         mock.call(module.ESTIMATE_HEADING),
         mock.call("- line one"),
@@ -1215,11 +1217,58 @@ def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild
     ]
 
 
+def _print_estimate_with(module, identical, stdout=None):
+    """Run print_estimate with this comparison in its estimate, and return what it printed."""
+    module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
+    result = _rebuild_estimate(identical=identical)
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result), \
+            mock.patch.object(module.rebuild_estimate, "describe", return_value=["line one"]), \
+            mock.patch("builtins.print", side_effect=stdout) as print_mock:
+        module.print_estimate()
+    return [call.args[0] for call in print_mock.call_args_list]
+
+
+@pytest.mark.parametrize("allowed, paper_list", [({"new.pdf"}, True), (set(), False)])
+def test_print_estimate_lists_identical_pdfs_after_the_estimate(rebuild_index_module, allowed, paper_list):
+    from pdf_research_assistant.identical_pdfs import IdenticalGroup, IdenticalPdfs, describe
+
+    rebuild_index_module.get_allowed_paths = mock.Mock(return_value=allowed)
+    identical = IdenticalPdfs(groups=(IdenticalGroup(("sub/_old.pdf",), ("new.pdf",)),))
+
+    printed = _print_estimate_with(rebuild_index_module, identical)
+
+    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one", *describe(identical, paper_list)]
+    assert f"    Already in the index: {Path('sub/_old.pdf')}" in printed
+
+
+def test_print_estimate_says_nothing_of_copies_when_there_are_none(rebuild_index_module):
+    from pdf_research_assistant.identical_pdfs import IdenticalPdfs
+
+    printed = _print_estimate_with(rebuild_index_module, IdenticalPdfs())
+
+    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one"]
+
+
+def test_print_anyway_escapes_only_what_the_terminal_cannot_show(rebuild_index_module, monkeypatch):
+    import io
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", newline="\n"))
+
+    rebuild_index_module.print_anyway("caf\u00e9\\a.pdf")
+    rebuild_index_module.print_anyway("caf\u00e9\\\u4e2d.pdf")
+    sys.stdout.flush()
+
+    assert raw.getvalue().decode("cp1252") == "caf\u00e9\\a.pdf\ncaf\u00e9\\\\u4e2d.pdf\n"
+
+
 def test_print_estimate_counts_a_saved_local_model_as_free(rebuild_index_module):
     module = rebuild_index_module
 
     with mock.patch.object(module.local_llm, "load_config", return_value={"model": "llama3"}):
-        with mock.patch.object(module.rebuild_estimate, "estimate_files") as estimate_files:
+        with mock.patch.object(
+            module.rebuild_estimate, "estimate_files", return_value=_rebuild_estimate()
+        ) as estimate_files:
             with mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
                 with mock.patch("builtins.print"):
                     module.print_estimate()
@@ -1664,7 +1713,9 @@ def test_with_one_pdf_already_indexed_only_the_new_one_is_estimated_and_compared
     )
 
     assert code == 0
-    assert estimate_files.call_args_list == [mock.call(module.settings, Path("papers"), ["new.pdf"], local=False)]
+    estimate_files.assert_called_once_with(
+        module.settings, Path("papers"), ["new.pdf"], local=False, in_scope={"paper_a.pdf", "paper_b.pdf"}
+    )
     assert record["estimate"] == module.estimate_record(before)
     assert record["estimate"]["pdfs"] == 1
     assert record["usage"]["embeddings"] == {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}

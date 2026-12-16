@@ -4620,7 +4620,7 @@ def test_the_confirm_step_estimates_only_the_pdfs_still_to_index_and_says_what_i
 
     settings, paper_dir, files = estimate_files.call_args.args
     assert (paper_dir, files) == (Path(r"D:\papers"), ["b.pdf"])
-    assert estimate_files.call_args.kwargs == {"local": False}
+    assert estimate_files.call_args.kwargs == {"local": False, "in_scope": {"a.pdf", "b.pdf"}}
     assert module.rebuild_estimate.describe(_rebuild_estimate())[0] in plans[0]
 
 
@@ -4635,7 +4635,7 @@ def test_the_confirm_step_counts_citation_reading_by_a_saved_local_model_as_free
         ):
             pass
 
-    assert estimate_files.call_args.kwargs == {"local": True}
+    assert estimate_files.call_args.kwargs["local"] is True
 
 
 def test_get_rebuild_estimate_reads_the_pdfs_once_for_each_confirm_step(pdf_research_assistant_module):
@@ -4663,6 +4663,91 @@ def test_get_rebuild_estimate_works_it_out_again_for_another_index(pdf_research_
 
     assert estimate_files.call_count == 2
     module.st.session_state.pop(module.REBUILD_ESTIMATE_STATE, None)
+
+
+# Identical PDFs in the confirm step (#204)
+
+
+def _identical(*groups, **changes):
+    from pdf_research_assistant.identical_pdfs import IdenticalGroup, IdenticalPdfs
+
+    return IdenticalPdfs(groups=tuple(IdenticalGroup(*group) for group in groups), **changes)
+
+
+def _render_identical(module, identical, paper_list=True):
+    st = module.st
+    for shown in (st.warning, st.info, st.caption, st.expander, st.code, st.markdown):
+        shown.reset_mock()
+    module.render_identical_pdfs(identical, paper_list)
+    return st
+
+
+@pytest.mark.parametrize("identical", [None, _identical()])
+def test_without_identical_pdfs_the_confirm_step_shows_nothing_more(pdf_research_assistant_module, identical):
+    st = _render_identical(pdf_research_assistant_module, identical)
+
+    for shown in (st.warning, st.info, st.caption, st.expander, st.code):
+        shown.assert_not_called()
+
+
+def test_copies_the_rebuild_would_pay_for_are_a_warning_with_every_path_as_it_is(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    identical = _identical((("a/_x_.pdf",), ("b/_x_.pdf", "c/*x*.pdf")), (("d.pdf", "e.pdf"), ()))
+
+    st = _render_identical(module, identical)
+
+    st.warning.assert_called_once_with(module.identical_pdfs.describe_copies(identical, True))
+    st.info.assert_not_called()
+    st.expander.assert_called_once_with("Show the identical PDFs (2 groups)")
+    # Code blocks show a path exactly, with its backslashes and underscores.
+    assert st.code.call_args_list == [
+        mock.call(f"{Path('b/_x_.pdf')}\n{Path('c/*x*.pdf')}", language=None),
+        mock.call(str(Path("a/_x_.pdf")), language=None),
+        mock.call("d.pdf\ne.pdf", language=None),
+    ]
+    assert [call.args[0] for call in st.caption.call_args_list] == [
+        module.identical_pdfs.TO_INDEX_LABEL, module.identical_pdfs.INDEXED_LABEL, module.identical_pdfs.INDEXED_LABEL,
+    ]
+
+
+def test_copies_already_in_the_index_are_a_note_not_a_warning(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    identical = _identical((("d.pdf", "e.pdf"), ()))
+
+    st = _render_identical(module, identical, paper_list=False)
+
+    st.warning.assert_not_called()
+    st.info.assert_called_once_with(module.identical_pdfs.describe_copies(identical, False))
+    st.expander.assert_called_once_with("Show the identical PDFs (1 group)")
+
+
+def test_pdfs_not_compared_are_said_so_even_without_copies(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    identical = _identical(left=3)
+
+    st = _render_identical(module, identical)
+
+    st.caption.assert_called_once_with(module.identical_pdfs.describe_not_compared(identical))
+    st.warning.assert_not_called()
+    st.expander.assert_not_called()
+
+
+@pytest.mark.parametrize("allowed", [{"a.pdf", "b.pdf"}, None])
+def test_the_confirm_step_compares_the_pdfs_in_scope_and_warns_before_the_start_button(allowed):
+    identical = _identical((("a.pdf",), ("b.pdf",)))
+    estimate_files = mock.Mock(return_value=_rebuild_estimate(identical=identical))
+
+    with imported_pdf_research_assistant(
+        indexed_count=1,
+        allowed_paths=allowed,
+        app_state=_empty_state() | {"rebuild_pending": True},
+        files_to_index=["b.pdf"],
+        files_in_scope={"a.pdf", "b.pdf"},
+        estimate_patches={"estimate_files": estimate_files},
+    ) as module:
+        module.st.warning.assert_any_call(module.identical_pdfs.describe_copies(identical, bool(allowed)))
+
+    assert estimate_files.call_args.kwargs["in_scope"] == {"a.pdf", "b.pdf"}
 
 
 @pytest.mark.parametrize("key", ["rebuild_confirm", "rebuild_cancel"])

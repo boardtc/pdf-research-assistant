@@ -331,7 +331,7 @@ From the app, click **Rebuild the index**. The button appears at the top of the 
 
 Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index is not run: the reply says there is no index for these settings yet and what to do, and it costs nothing and is not counted in **Usage**. The same goes for an index in which every PDF failed to index: the reply says there is nothing to search and points to the list of failed PDFs.
 
-1. The page lists how many PDFs are in scope, the index that will be built, and a rough cost and time for the PDFs that will actually be indexed (see [The rebuild estimate](#the-rebuild-estimate)). PDFs already in the index are not counted.
+1. The page lists how many PDFs are in scope, the index that will be built, and a rough cost and time for the PDFs that will actually be indexed (see [The rebuild estimate](#the-rebuild-estimate)). PDFs already in the index are not counted. It warns when some PDFs are copies of one another (see [Identical PDFs](#identical-pdfs)).
 2. Nothing starts until you click **Start paid rebuild**. **Cancel** leaves everything as it was.
 3. The rebuild runs the same code as `pdf-research-rebuild`, in its own process, with the library and index settings saved in the sidebar. PDFs already in the index are left alone; new ones, and ones that failed before, are indexed.
 4. A progress bar shows how many PDFs are done. Questions and the index settings are switched off until it finishes, and the output goes to `rebuild.log` in `INDEX_DIR`. The index counts and warnings at the top of the page are hidden meanwhile, because the rebuild is changing them.
@@ -375,6 +375,21 @@ The estimate makes no paid calls. It counts only the PDFs the rebuild will index
 Reading every page of a large library takes minutes (about 70 ms a page on a library of 120 PDFs on a synced drive), so the app reads PDFs for at most 5 seconds, from across the whole library in the same order each time, and assumes the rest are like them. It spends the first 3 seconds counting pages, from the page count each PDF records, because a library's few long books decide most of its length, and a sample that misses or catches one can be several times out. The rest goes on reading one page from as many PDFs as possible. A PDF that a synced drive must fetch first can take longer; the page waits at most 7 seconds and goes on with the PDFs read by then. The estimate is worked out once each time you click **Rebuild the index**.
 
 Counting every PDF of a library of 120 took 3.4 to 6.4 seconds, even with the PDFs already fetched, so the first estimate may count only some of them. So each PDF's page count is kept in `page_counts.json` in `INDEX_DIR`, with the PDF's size and modification time, and the PDFs left uncounted are counted in the background once the estimate is shown. The next estimate takes the kept count of every unchanged PDF without opening it, and spends its time on PDFs it has no count for and on reading text. A PDF that has changed or been replaced is counted again, and a PDF that could not be opened is tried again next time. If the file is missing or cannot be read, the estimate starts again from nothing. The page says how many of the PDFs the estimate was worked out from; once every PDF has a count, it says it used the page counts of all of them, and how many were kept from earlier estimates.
+
+#### Identical PDFs
+
+PaperQA keys its index by path, so the same PDF in two folders is indexed, and paid for, twice. The estimate therefore looks for PDFs that are byte-for-byte the same, among all the PDFs in scope: those the [paper list](#paper-list) and **Search subfolders** let in, whether or not they are in the index yet. When there are any, the confirm step says how many are copies and how many of those the rebuild would pay for, and **Show the identical PDFs** lists each group with its paths, with the PDFs to be indexed apart from those already in the index. `pdf-research-rebuild` prints the same under the estimate. With no copies, nothing is shown.
+
+The app never moves or deletes PDFs. To index each paper once, click **Cancel** and leave the copies out:
+
+- with a paper list in use, keep one row for the paper and take the others out of the list; the files can stay where they are
+- without one, keep one copy in the PDF folder and move the others somewhere else
+
+If one copy is already in the index, keep that one: keeping another means paying for it. An indexed copy that you leave out is removed from the index by the next rebuild.
+
+Only exact copies are found. The same paper downloaded twice can differ by a few bytes, and is then not reported. Empty files are left out, as they cannot be indexed.
+
+Only PDFs with the same size as another are read, because a synced drive may have to fetch a PDF to read it. The comparison runs alongside the estimate and within the same 7 seconds. Any PDF not read by then is read in the background for the next estimate, and the page says that not every PDF was compared. It says so too when a PDF cannot be read. The result for each PDF read is kept in `pdf_hashes.json` in `INDEX_DIR`, with its size and modification time, so an unchanged PDF is not read again.
 
 #### Estimate against reported usage
 

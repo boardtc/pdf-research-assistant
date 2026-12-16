@@ -33,7 +33,7 @@ import os
 import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -44,7 +44,7 @@ import tiktoken
 from paperqa.prompts import citation_prompt
 from paperqa.settings import MultimodalOptions
 
-from pdf_research_assistant import estimate, paper_list
+from pdf_research_assistant import estimate, identical_pdfs, paper_list
 
 # How long the PDFs are read for before the estimate makes do with those read so far, and how long the page
 # waits at most when one PDF is slow to open, such as one a synced drive must fetch first. Tried against every
@@ -80,6 +80,8 @@ PDF_SECONDS = 4.5
 
 # The file in INDEX_DIR, beside rebuild.log, that keeps each PDF's page count for the next estimate.
 PAGE_COUNTS_NAME = "page_counts.json"
+# The file beside it that keeps the hash of each PDF compared with others of its size (#204).
+PDF_HASHES_NAME = "pdf_hashes.json"
 # Windows locks that file for a moment after it is replaced (by another save, or the virus scanner checking the new
 # file), so reading it and moving a save into place are tried this often, pausing a little longer each time, up to
 # half a second in all (#182).
@@ -142,6 +144,8 @@ class RebuildEstimate:
     # usage the responses report after the rebuild (#172). The embedding tokens are embedding_tokens.
     citation_tokens: int = 0
     enrichment_tokens: int = 0
+    # The copies among all the PDFs in scope, indexed or not; None when they were not compared (#204).
+    identical: identical_pdfs.IdenticalPdfs | None = None
 
     @property
     def total_cost(self) -> float | None:
@@ -258,6 +262,10 @@ class PageCounts:
     written is left as it is: the counts only save time.
     """
 
+    # What is kept for each PDF: its name in the file, and its type.
+    VALUE_NAME = "pages"
+    VALUE_TYPE: type = int
+
     def __init__(self, file: Path | None = None, paper_dir: Path = Path("."), entries: dict | None = None):
         self.file = file
         self.paper_dir = Path(paper_dir)
@@ -297,26 +305,26 @@ class PageCounts:
         found = self.listed[path.parent].get(path.name)
         return found if found is not None else path.stat()
 
-    def get(self, path: Path) -> int | None:
+    def get(self, path: Path):
         """Return the kept count of an unchanged PDF, or None."""
         entry = self.entries.get(self.key(path))
         try:
             stat = self.stat(path)
             if (entry["size"], entry["mtime_ns"]) == (stat.st_size, stat.st_mtime_ns) and isinstance(
-                entry["pages"], int
+                entry[self.VALUE_NAME], self.VALUE_TYPE
             ):
-                return entry["pages"]
+                return entry[self.VALUE_NAME]
         except (OSError, TypeError, KeyError):
             pass
         return None
 
-    def put(self, path: Path, pages: int) -> None:
+    def put(self, path: Path, value) -> None:
         try:
             stat = self.stat(path)
         except OSError:
             return
         key = self.key(path)
-        self.entries[key] = {"pages": pages, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        self.entries[key] = {self.VALUE_NAME: value, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
         self.counted.add(key)
 
     def save(self) -> None:
@@ -345,6 +353,13 @@ class PageCounts:
         except OSError:
             with contextlib.suppress(OSError):
                 partial.unlink(missing_ok=True)
+
+
+class PdfHashes(PageCounts):
+    """The hash of each PDF compared with others of its size, kept in the same way as the page counts."""
+
+    VALUE_NAME = "sha256"
+    VALUE_TYPE = str
 
 
 def page_counts_file(settings: object) -> Path:
@@ -638,9 +653,23 @@ def manifest_location(settings: object) -> Path | None:
     return path if path.exists() else Path(settings.agent.index.paper_directory) / path
 
 
+def estimate_files(
+    settings: object,
+    paper_dir: Path,
+    files: list[str],
+    local: bool = False,
+    in_scope: Iterable[str] | None = None,
+) -> RebuildEstimate:
+    """Estimate indexing these PDFs, as paths under the PDF folder.
 
-def estimate_files(settings: object, paper_dir: Path, files: list[str], local: bool = False) -> RebuildEstimate:
-    """Estimate indexing these PDFs, as paths under the PDF folder."""
+    Given all the PDFs in scope, find the identical ones among them too. They are compared while the sample is read,
+    so the page still waits no longer than SAMPLE_WAIT_SECONDS in all.
+    """
+    start = time.perf_counter()
+    comparison = None
+    if in_scope is not None:
+        hashes = PdfHashes.load(page_counts_file(settings).with_name(PDF_HASHES_NAME), paper_dir)
+        comparison = identical_pdfs.Comparison(paper_dir, in_scope, files, hashes).start()
     paths = [Path(paper_dir) / file for file in files]
     readings = (
         read_sample_in_time(
@@ -651,7 +680,11 @@ def estimate_files(settings: object, paper_dir: Path, files: list[str], local: b
         if files
         else []
     )
-    return estimate_rebuild(settings, readings, len(files), citation_pdfs(settings, paper_dir, files), local)
+    result = estimate_rebuild(settings, readings, len(files), citation_pdfs(settings, paper_dir, files), local)
+    if comparison is None:
+        return result
+    wait = max(start + SAMPLE_WAIT_SECONDS - time.perf_counter(), 0.0)
+    return replace(result, identical=comparison.result(wait))
 
 
 def describe_cost(cost: float | None) -> str:

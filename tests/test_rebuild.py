@@ -57,6 +57,8 @@ def rebuild_index_module():
     bootstrap_module.get_out_of_scope_files = mock.Mock(return_value=[])
     bootstrap_module.saved_scope = mock.Mock(return_value=("manifest", True))
     bootstrap_module.get_missing_listed_files = mock.Mock(return_value=[])
+    bootstrap_module.get_index_entries = mock.Mock(return_value=set())
+    bootstrap_module.normalize_file_location = mock.Mock(side_effect=str)
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
     bootstrap_module.PAPER_DIR = Path("papers")
     from pdf_research_assistant import libraries
@@ -85,7 +87,7 @@ def rebuild_index_module():
             module.rebuild_client,
             "describe_missing_folder",
             side_effect=lambda folder: None if folder == Path("papers") else real_check(folder),
-        ):
+        ), mock.patch.object(module, "pdf_is_gone", return_value=False):
             yield module
         sys.modules.pop("pdf_research_assistant.rebuild", None)
 
@@ -336,28 +338,17 @@ def test_describe_removed_names_the_pdfs_up_to_a_limit(rebuild_index_module):
 
 def test_print_estimate_says_first_which_pdfs_the_rebuild_will_remove(rebuild_index_module):
     module = rebuild_index_module
-    module.PAPER_DIR = Path(__file__).parent
     module.get_out_of_scope_files = mock.Mock(return_value=["gone.pdf"])
     with mock.patch.object(module.rebuild_estimate, "estimate_files"), \
             mock.patch.object(module.rebuild_estimate, "describe", return_value=[]), \
             mock.patch("builtins.print") as print_mock:
-        module.print_estimate()
+        module.print_estimate({"paper_a.pdf", "paper_b.pdf"})
 
     assert print_mock.call_args_list[0] == mock.call(module.describe_removed(["gone.pdf"]))
-    # The folder is read once, for both lists.
-    module.get_files_in_scope.assert_called_once_with(module.PAPER_DIR)
-    in_scope = module.get_files_in_scope.return_value
-    module.get_out_of_scope_files.assert_called_once_with(module.get_active_index_dir(), files_in_scope=in_scope)
-
-
-def test_print_estimate_does_not_read_a_folder_that_has_gone(rebuild_index_module):
-    module = rebuild_index_module
-    module.PAPER_DIR = Path(__file__).parent / "gone"
-    with mock.patch.object(module.rebuild_estimate, "estimate_files"), \
-            mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
-        module.print_estimate()
-
+    # The folder was read just before, so it is not read again.
     module.get_files_in_scope.assert_not_called()
+    in_scope = {"paper_a.pdf", "paper_b.pdf"}
+    module.get_out_of_scope_files.assert_called_once_with(module.get_active_index_dir(), files_in_scope=in_scope)
 
 
 def test_clear_failed_documents_from_active_index_returns_zero_when_files_zip_is_missing(
@@ -562,7 +553,7 @@ def test_main_says_how_many_pdfs_were_not_started_after_a_stop(rebuild_index_mod
 
 
 def test_main_exits_with_the_stopped_code_when_pdfs_were_skipped(rebuild_index_module):
-    async def stopped_run():
+    async def stopped_run(files_in_scope, files):
         rebuild_index_module.stop_state["skipped"] = 2
 
     with mock.patch.object(rebuild_index_module, "async_main", side_effect=stopped_run):
@@ -1109,7 +1100,7 @@ def test_main_does_not_count_the_pdfs_left_after_a_build_that_finished(rebuild_i
 
 
 def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_index_module):
-    async def failed_run():
+    async def failed_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
 
     with mock.patch.object(rebuild_index_module, "async_main", side_effect=failed_run):
@@ -1117,7 +1108,7 @@ def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_i
 
 
 def test_main_exits_with_the_failed_code_even_when_a_stop_was_asked_for_too(rebuild_index_module):
-    async def failed_and_stopped_run():
+    async def failed_and_stopped_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
         rebuild_index_module.stop_state["skipped"] = 2
 
@@ -1210,7 +1201,7 @@ def test_rebuild_counting_costs_reports_what_each_kind_of_call_cost(rebuild_inde
     original_enricher = Settings.make_media_enricher
     callbacks_before = list(GLOBAL_COST_TRACKER._callbacks)
 
-    async def rebuild():
+    async def rebuild(files_in_scope, files):
         assert GLOBAL_COST_TRACKER.enabled.get() is True
         assert Settings.make_media_enricher is not original_enricher
         GLOBAL_COST_TRACKER.lifetime_cost_usd += 0.002
@@ -1246,16 +1237,20 @@ def test_rebuild_counting_costs_still_reports_the_cost_when_the_rebuild_fails(re
 def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild_index_module):
     module = rebuild_index_module
     module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
-    result = mock.Mock()
+    result = mock.Mock(identical=None)
 
     with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result) as estimate_files:
         with mock.patch.object(module.rebuild_estimate, "describe", return_value=["line one", "line two"]):
             with mock.patch("builtins.print") as print_mock:
-                module.print_estimate()
+                module.print_estimate({"paper_a.pdf", "paper_b.pdf"})
 
-    module.get_files_to_index.assert_called_once_with(module.get_active_index_dir(), files_in_scope=set())
+    module.get_files_to_index.assert_called_once_with(
+        module.get_active_index_dir(), files_in_scope={"paper_a.pdf", "paper_b.pdf"}
+    )
     # Which PDFs PaperQA must read a citation for comes from the paper list PaperQA itself is given.
-    estimate_files.assert_called_once_with(module.settings, Path("papers"), ["new.pdf"], local=False)
+    estimate_files.assert_called_once_with(
+        module.settings, Path("papers"), ["new.pdf"], local=False, in_scope={"paper_a.pdf", "paper_b.pdf"}
+    )
     assert print_mock.call_args_list == [
         mock.call(module.ESTIMATE_HEADING),
         mock.call("- line one"),
@@ -1263,14 +1258,61 @@ def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild
     ]
 
 
+def _print_estimate_with(module, identical, stdout=None):
+    """Run print_estimate with this comparison in its estimate, and return what it printed."""
+    module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
+    result = _rebuild_estimate(identical=identical)
+    with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result), \
+            mock.patch.object(module.rebuild_estimate, "describe", return_value=["line one"]), \
+            mock.patch("builtins.print", side_effect=stdout) as print_mock:
+        module.print_estimate({"paper_a.pdf", "paper_b.pdf"})
+    return [call.args[0] for call in print_mock.call_args_list]
+
+
+@pytest.mark.parametrize("allowed, paper_list", [({"new.pdf"}, True), (set(), False)])
+def test_print_estimate_lists_identical_pdfs_after_the_estimate(rebuild_index_module, allowed, paper_list):
+    from pdf_research_assistant.identical_pdfs import IdenticalGroup, IdenticalPdfs, describe
+
+    rebuild_index_module.get_allowed_paths = mock.Mock(return_value=allowed)
+    identical = IdenticalPdfs(groups=(IdenticalGroup(("sub/_old.pdf",), ("new.pdf",)),))
+
+    printed = _print_estimate_with(rebuild_index_module, identical)
+
+    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one", *describe(identical, paper_list)]
+    assert f"    Already in the index: {Path('sub/_old.pdf')}" in printed
+
+
+def test_print_estimate_says_nothing_of_copies_when_there_are_none(rebuild_index_module):
+    from pdf_research_assistant.identical_pdfs import IdenticalPdfs
+
+    printed = _print_estimate_with(rebuild_index_module, IdenticalPdfs())
+
+    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one"]
+
+
+def test_print_anyway_escapes_only_what_the_terminal_cannot_show(rebuild_index_module, monkeypatch):
+    import io
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", newline="\n"))
+
+    rebuild_index_module.print_anyway("caf\u00e9\\a.pdf")
+    rebuild_index_module.print_anyway("caf\u00e9\\\u4e2d.pdf")
+    sys.stdout.flush()
+
+    assert raw.getvalue().decode("cp1252") == "caf\u00e9\\a.pdf\ncaf\u00e9\\\\u4e2d.pdf\n"
+
+
 def test_print_estimate_counts_a_saved_local_model_as_free(rebuild_index_module):
     module = rebuild_index_module
 
     with mock.patch.object(module.local_llm, "load_config", return_value={"model": "llama3"}):
-        with mock.patch.object(module.rebuild_estimate, "estimate_files") as estimate_files:
+        with mock.patch.object(
+            module.rebuild_estimate, "estimate_files", return_value=_rebuild_estimate()
+        ) as estimate_files:
             with mock.patch.object(module.rebuild_estimate, "describe", return_value=[]):
                 with mock.patch("builtins.print"):
-                    module.print_estimate()
+                    module.print_estimate({"paper_a.pdf", "paper_b.pdf"})
 
     assert estimate_files.call_args.kwargs["local"] is True
 
@@ -1279,10 +1321,10 @@ def test_main_prints_the_estimate_before_the_rebuild_starts(rebuild_index_module
     module = rebuild_index_module
     order = []
 
-    async def rebuild():
+    async def rebuild(files_in_scope, files):
         order.append("rebuild")
 
-    with mock.patch.object(module, "print_estimate", side_effect=lambda: order.append("estimate") or ([], None)):
+    with mock.patch.object(module, "print_estimate", side_effect=lambda _files_in_scope: order.append("estimate") or ([], None)):
         with mock.patch.object(module, "async_main", side_effect=rebuild):
             with mock.patch("builtins.print"):
                 assert module.main() == 0
@@ -1712,7 +1754,9 @@ def test_with_one_pdf_already_indexed_only_the_new_one_is_estimated_and_compared
     )
 
     assert code == 0
-    assert estimate_files.call_args_list == [mock.call(module.settings, Path("papers"), ["new.pdf"], local=False)]
+    estimate_files.assert_called_once_with(
+        module.settings, Path("papers"), ["new.pdf"], local=False, in_scope={"paper_a.pdf", "paper_b.pdf"}
+    )
     assert record["estimate"] == module.estimate_record(before)
     assert record["estimate"]["pdfs"] == 1
     assert record["usage"]["embeddings"] == {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}
@@ -1799,7 +1843,7 @@ def test_print_estimate_returns_the_pdfs_and_the_estimate_for_the_comparison(reb
 
     with mock.patch.object(module.rebuild_estimate, "estimate_files", return_value=result):
         with mock.patch("builtins.print"):
-            assert module.print_estimate() == (["new.pdf"], result)
+            assert module.print_estimate({"paper_a.pdf", "paper_b.pdf"}) == (["new.pdf"], result)
 
 
 @pytest.fixture
@@ -1904,7 +1948,7 @@ def test_main_rebuilds_a_library_whose_folder_is_there_when_the_last_chosen_ones
 def test_main_builds_nothing_when_the_pdf_folder_goes_missing_during_the_estimate(rebuild_with_libraries):
     fake = rebuild_with_libraries
 
-    def estimate_then_unplug():
+    def estimate_then_unplug(_files_in_scope):
         fake.course_b.paper_dir.rmdir()
         return [], None
 
@@ -1978,7 +2022,7 @@ def test_main_builds_nothing_when_the_pdfs_go_missing_during_the_estimate(rebuil
 
     _printed_before_stopping(fake)
 
-    fake.module.print_estimate.assert_called_once_with()
+    fake.module.print_estimate.assert_called_once_with({"paper_a.pdf"})
 
 
 def test_main_rebuilds_when_only_some_listed_pdfs_are_missing(rebuild_with_libraries):

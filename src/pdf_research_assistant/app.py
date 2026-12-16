@@ -18,6 +18,7 @@ from pdf_research_assistant import (
     estimate,
     exhaustive_client,
     grounding_modes,
+    identical_pdfs,
     index_names,
     index_record,
     libraries,
@@ -139,6 +140,12 @@ REBUILD_NO_PDFS_NOTICE = (
     "The index rebuild did not start, because the PDF folder has no PDFs to index. Nothing was indexed or removed "
     "from the index, and it cost nothing. The log below says more."
 )
+REBUILD_FOLDER_GONE_NOTICE = (
+    "The index rebuild stopped part way, because the PDF folder disappeared. PDFs already indexed are saved. "
+    "Reconnect the drive or synced folder it is on."
+)
+REBUILD_NOTHING_CHANGED_NOTE = "Nothing was indexed or removed from the index, and it cost nothing."
+REBUILD_SKIPPED_TITLE = "Show the PDFs that disappeared"
 REBUILD_STOP_LABEL = "Stop rebuild"
 REBUILD_STOP_HELP = (
     "Starts no more PDFs. The ones already under way are finished and saved, which can take a minute or two. "
@@ -1184,6 +1191,7 @@ def get_rebuild_estimate(settings, active_index_dir: Path) -> rebuild_estimate.R
         bootstrap.PAPER_DIR,
         bootstrap.get_files_to_index(active_index_dir),
         local=bool(local_llm.load_config()),
+        in_scope=bootstrap.get_files_in_scope(bootstrap.PAPER_DIR),
     )
     st.session_state[REBUILD_ESTIMATE_STATE] = (str(active_index_dir), estimate)
     return estimate
@@ -1202,18 +1210,43 @@ def request_rebuild() -> None:
     st.rerun()
 
 
+def render_identical_pdfs(identical: identical_pdfs.IdenticalPdfs | None, paper_list: bool) -> None:
+    """Warn about the PDFs that are copies of one another, and list them. Draws nothing when there are none."""
+    if not identical:
+        return
+    copies = identical_pdfs.describe_copies(identical, paper_list)
+    if copies:
+        (st.warning if identical.paid else st.info)(copies)
+        count = len(identical.groups)
+        with st.expander(f"Show the identical PDFs ({count} {'group' if count == 1 else 'groups'})"):
+            for number, group in enumerate(identical.groups, start=1):
+                st.markdown(f"**Group {number}**")
+                for label, files in (
+                    (identical_pdfs.TO_INDEX_LABEL, group.to_index),
+                    (identical_pdfs.INDEXED_LABEL, group.indexed),
+                ):
+                    if files:
+                        st.caption(label)
+                        st.code("\n".join(identical_pdfs.shown_paths(files)), language=None)
+    not_compared = identical_pdfs.describe_not_compared(identical)
+    if not_compared:
+        st.caption(not_compared)
+
+
 def render_rebuild_pending(settings, active_index_dir: Path, manifest_count: int, indexed_count: int) -> None:
     """Show what the rebuild involves and start it only when the user confirms."""
     pdf_count = manifest_count or rebuild_client.count_pdfs(bootstrap.PAPER_DIR, bootstrap.saved_scope()[1])
     st.markdown(f"**{REBUILD_LABEL}**")
+    estimate = get_rebuild_estimate(settings, active_index_dir)
     plan = describe_rebuild_plan(
         active_index_dir,
         pdf_count,
         indexed_count,
-        get_rebuild_estimate(settings, active_index_dir),
+        estimate,
         index_names.get_name(active_index_dir),
     )
     st.markdown("\n".join(f"- {line}" for line in plan))
+    render_identical_pdfs(estimate.identical, paper_list=bool(bootstrap.get_allowed_paths()))
     if st.button(REBUILD_CONFIRM_LABEL, key="rebuild_confirm"):
         rebuild_client.start(active_index_dir, pdf_count)
         end_rebuild_pending()
@@ -1232,11 +1265,13 @@ def render_rebuild_run() -> None:
     if run is None or rebuild_client.collect_result():
         st.rerun()
         return
-    # PaperQA saves the index's file list after each PDF, whether it was indexed or failed.
+    # PaperQA saves the index's file list after each PDF, whether it was indexed or failed. A PDF that disappeared
+    # is in neither, so the rebuild names it in a list of its own.
     done = rebuild_client.note_progress(
         run,
         bootstrap.get_indexed_doc_count(index_dir=run["index_dir"])
-        + len(bootstrap.get_failed_files(index_dir=run["index_dir"])),
+        + len(bootstrap.get_failed_files(index_dir=run["index_dir"]))
+        + len(rebuild_client.read_skipped(rebuild_client.skipped_path(run["index_dir"]))),
     )
     st.info(REBUILD_RUNNING_NOTE)
     st.progress(rebuild_client.progress_fraction(run, done), text=rebuild_client.describe_progress(run, done))
@@ -1259,6 +1294,7 @@ def render_rebuild_result(result: dict | None) -> None:
     if not result:
         return
     index = result.get("index")
+    skipped = result.get("skipped") or []
     if result.get("stopped") and index and index["usable"] and not index["indexed"]:
         st.success(REBUILD_STOPPED_EMPTY_NOTICE)
     elif result.get("stopped") and index and index["usable"]:
@@ -1269,23 +1305,36 @@ def render_rebuild_result(result: dict | None) -> None:
         st.error(REBUILD_NO_FOLDER_NOTICE)
     elif result.get("no_pdfs"):
         st.error(REBUILD_NO_PDFS_NOTICE)
+    elif result.get("pdfs_gone"):
+        st.error(f"{rebuild_client.describe_pdfs_gone(len(skipped))} {REBUILD_NOTHING_CHANGED_NOTE}")
     elif result["ok"]:
         st.success(REBUILD_FINISHED_NOTICE)
     else:
-        st.error(f"{REBUILD_FAILED_NOTICE} See `{result['log_path']}`.")
-        left = result.get("pdf_count", 0) - index["indexed"] if index else 0
+        if result.get("folder_gone"):
+            st.error(REBUILD_FOLDER_GONE_NOTICE)
+        else:
+            st.error(f"{REBUILD_FAILED_NOTICE} See `{result['log_path']}`.")
+        # A PDF that disappeared cannot be indexed by rebuilding again.
+        total = result.get("pdf_count", 0) - len(skipped)
+        left = total - index["indexed"] if index else 0
         if index and index["usable"] and left > 0:
-            st.info(REBUILD_INDEX_STATE_LEFT.format(count=index["indexed"], total=result["pdf_count"], left=left))
+            st.info(REBUILD_INDEX_STATE_LEFT.format(count=index["indexed"], total=total, left=left))
         elif index and index["usable"]:
             st.info(REBUILD_INDEX_STATE_USABLE.format(count=index["indexed"]))
         elif index:
             st.error(REBUILD_INDEX_STATE_UNUSABLE)
+    # Without its folder the rebuild did not start, so it skipped nothing.
+    if skipped and not result.get("folder_missing"):
+        if not result.get("pdfs_gone"):
+            st.warning(rebuild_client.describe_skipped(len(skipped)))
+        with st.expander(REBUILD_SKIPPED_TITLE):
+            st.code("\n".join(skipped))
     # A stopped or failed rebuild still paid for the PDFs it started.
     if result.get("cost"):
         st.markdown(rebuild_client.describe_cost(result["cost"]))
         if result.get("comparison"):
             st.markdown(rebuild_client.format_comparison(result["cost"], result["comparison"]))
-    elif not result.get("folder_missing") and not result.get("no_pdfs"):
+    elif not any(result.get(key) for key in ("folder_missing", "no_pdfs", "pdfs_gone")):
         st.caption(REBUILD_COST_MISSING_NOTE)
     if result["lines"]:
         with st.expander(REBUILD_LOG_TITLE):

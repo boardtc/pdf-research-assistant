@@ -1378,6 +1378,77 @@ def test_estimate_files_keeps_the_page_counts_in_the_index_folder_for_the_next_e
     assert result.pages == 1
 
 
+# estimate_files comparing the PDFs in scope (#204)
+
+
+def _library(tmp_path) -> tuple[Settings, Path]:
+    settings = _settings()
+    settings.agent.index.index_directory = tmp_path / "index"
+    papers = tmp_path / "papers"
+    for name in ("old.pdf", "sub/new.pdf"):
+        _pdf(papers, name, TINY_PDF.read_bytes())
+    return settings, papers
+
+
+def test_estimate_files_finds_a_new_copy_of_an_indexed_pdf(tmp_path):
+    settings, papers = _library(tmp_path)
+
+    result = rebuild_estimate.estimate_files(
+        settings, papers, ["sub/new.pdf"], in_scope={"old.pdf", "sub/new.pdf"}
+    )
+
+    assert (result.pdfs, result.pages) == (1, 1)
+    group = result.identical.groups[0]
+    assert (group.indexed, group.to_index) == (("old.pdf",), ("sub/new.pdf",))
+    # Kept beside the page counts, so the next estimate reads neither again.
+    file = tmp_path / "index" / rebuild_estimate.PDF_HASHES_NAME
+    assert set(json.loads(file.read_text(encoding="utf-8"))) == {"old.pdf", "sub/new.pdf"}
+
+
+def test_estimate_files_still_compares_the_pdfs_when_none_needs_indexing(tmp_path):
+    settings, papers = _library(tmp_path)
+
+    result = rebuild_estimate.estimate_files(settings, papers, [], in_scope={"old.pdf", "sub/new.pdf"})
+
+    assert result.pdfs == 0
+    assert (result.identical.copies, result.identical.paid) == (1, 0)
+
+
+def test_estimate_files_compares_nothing_unless_given_the_pdfs_in_scope(tmp_path):
+    settings, papers = _library(tmp_path)
+
+    assert rebuild_estimate.estimate_files(settings, papers, ["old.pdf"]).identical is None
+    assert not (tmp_path / "index" / rebuild_estimate.PDF_HASHES_NAME).exists()
+
+
+@pytest.mark.parametrize("spent, left", [(5.0, 2.0), (7.5, 0.0)])
+def test_comparing_the_pdfs_shares_the_estimates_time_limit(monkeypatch, tmp_path, spent, left):
+    settings, papers = _library(tmp_path)
+    waits = []
+    monkeypatch.setattr(rebuild_estimate, "read_sample_in_time", lambda *args, **kwargs: [])
+    monkeypatch.setattr(rebuild_estimate.time, "perf_counter", _ticks(100.0, 100.0 + spent))
+    monkeypatch.setattr(rebuild_estimate.identical_pdfs.Comparison, "start", lambda self: self)
+    monkeypatch.setattr(
+        rebuild_estimate.identical_pdfs.Comparison, "result", lambda self, wait=0.0: waits.append(wait)
+    )
+
+    rebuild_estimate.estimate_files(settings, papers, ["old.pdf"], in_scope={"old.pdf"})
+
+    assert waits == [pytest.approx(left)]
+
+
+def test_pdf_hashes_and_page_counts_keep_their_own_kind_of_value(tmp_path):
+    pdf = _pdf(tmp_path, "a.pdf")
+    hashes = rebuild_estimate.PdfHashes(tmp_path / "hashes.json", tmp_path)
+    hashes.put(pdf, "abc")
+    hashes.save()
+
+    assert rebuild_estimate.PdfHashes.load(tmp_path / "hashes.json", tmp_path).get(pdf) == "abc"
+    entry = json.loads((tmp_path / "hashes.json").read_text(encoding="utf-8"))["a.pdf"]
+    assert entry == {"sha256": "abc", "size": pdf.stat().st_size, "mtime_ns": pdf.stat().st_mtime_ns}
+    assert rebuild_estimate.PageCounts.load(tmp_path / "hashes.json", tmp_path).get(pdf) is None
+
+
 # citation_pdfs
 
 

@@ -42,6 +42,7 @@ The modules in `src/pdf_research_assistant/`:
 | `rebuild.py` | The `pdf-research-rebuild` command, also run by the app's rebuild button |
 | `rebuild_client.py` | Starts a rebuild from the app and follows its progress |
 | `rebuild_estimate.py` | The rough cost and time of a rebuild, from a quick local read of the PDFs still to index |
+| `identical_pdfs.py` | Finds PDFs that are byte-identical copies of one another, for the rebuild estimate |
 | `bootstrap.py` | Reads `.env`, finds the PDFs and the index of the library in use, and builds the PaperQA settings everything else uses |
 | `libraries.py` | Libraries in `libraries.json`: adding, removing and switching, and each library's index folder |
 | `index_folders.py` | Which PDF folder a library's indexes are named after, so an index is kept when its PDF folder moves |
@@ -116,7 +117,9 @@ These are created as you use the app. The ones in the project folder are ignored
 | `rebuild.log` | the library's index folder | Output of the last rebuild started from the app |
 | `rebuild.stop` | the library's index folder | Written by **Stop rebuild** to ask a running rebuild to stop |
 | `rebuild.cost.json` | the library's index folder | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |
+| `rebuild.skipped.json` | the library's index folder | The PDFs that disappeared during the last rebuild started from the app, written as it goes; not there when none did |
 | `page_counts.json` | the library's index folder | The page count of each PDF the rebuild estimate has counted, with its size and modification time, so the next estimate need not open it again |
+| `pdf_hashes.json` | the library's index folder | The SHA-256 hash of each PDF that shares its size with another, with its size and modification time, so the next search for identical PDFs need not read it again |
 | `answers/` | the library's index folder | Kept answers, for **Search previous answers**, with the pictures shown with them in `answers/pictures` |
 
 ## Windows notes

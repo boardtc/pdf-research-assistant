@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import contextlib
 import contextvars
 import importlib
 import inspect
@@ -18,7 +19,15 @@ from paperqa.settings import Settings
 from tantivy import Document
 from tenacity import stop_after_attempt
 
-from pdf_research_assistant import index_folders, index_record, libraries, local_llm, rebuild_client, rebuild_estimate
+from pdf_research_assistant import (
+    identical_pdfs,
+    index_folders,
+    index_record,
+    libraries,
+    local_llm,
+    rebuild_client,
+    rebuild_estimate,
+)
 from pdf_research_assistant.bootstrap import (
     FAILED_DOCUMENT_ADD_ID,
     FIRST_LIBRARY,
@@ -29,9 +38,11 @@ from pdf_research_assistant.bootstrap import (
     get_failed_files,
     get_files_in_scope,
     get_files_to_index,
+    get_index_entries,
     get_indexed_doc_count,
     get_missing_listed_files,
     get_out_of_scope_files,
+    normalize_file_location,
     saved_scope,
     use_library,
 )
@@ -41,9 +52,30 @@ settings = build_settings()
 
 # How many PDFs were left unstarted because the app asked this rebuild to stop.
 stop_state = {"skipped": 0}
-# Whether PaperQA's build of the index ended with an error before every PDF was done, and the PDFs it began
-# reading, as paths under the PDF folder.
-run_state = {"failed": False, "started": []}
+
+
+def new_run_state() -> dict:
+    """Return what a rebuild keeps track of as it runs. PDFs are paths under the PDF folder."""
+    return {
+        # Whether PaperQA's build of the index ended with an error before every PDF was done.
+        "failed": False,
+        # The PDFs PaperQA began reading.
+        "started": [],
+        # The PDFs in scope when this rebuild last checked the folder, and those PaperQA found when it listed it.
+        "checked": set(),
+        "listed": set(),
+        # Whether the two have been compared, which is done once, when PaperQA has listed the folder.
+        "compared": False,
+        # The PDFs that had disappeared by the time the rebuild came to them (#214).
+        "skipped": [],
+        # The message naming the PDF folder, once it was found to have disappeared during the build.
+        "folder_gone": None,
+        # The exit code when the PDF folder or PDFs in it disappeared and that ended the rebuild.
+        "exit_code": None,
+    }
+
+
+run_state = new_run_state()
 # On Windows tantivy now and then fails to create one of the index's new files with "Access is denied" (#157).
 # A failed write is tried this many times in all, each time with a new writer and a slightly longer pause.
 WRITE_ATTEMPTS = 5
@@ -58,11 +90,29 @@ ESTIMATE_HEADING = "Rough estimate before starting:"
 # PDFs named before it says how many more there are.
 REMOVED_NAMES_SHOWN = 5
 NOTHING_CHANGED_NOTE = "Nothing was indexed, and nothing was removed from the index."
+# How a rebuild ends when the PDF folder or PDFs in it disappear before PaperQA changes the index.
+NOTHING_BUILT_EXIT_CODES = (rebuild_client.NO_FOLDER_EXIT_CODE, rebuild_client.PDFS_GONE_EXIT_CODE)
 ESTIMATE_AGAIN_FAILED = "The estimate for the PDFs this rebuild started could not be worked out:"
 
 
 class _StopRequested(Exception):
     """Raised inside a PDF's turn when a stop was asked for before it started."""
+
+
+class _FolderGone(Exception):
+    """Raised inside a PDF's turn when the PDF folder had disappeared before it started."""
+
+
+class _PdfGone(BaseException):
+    """Raised while a PDF is read when it has disappeared.
+
+    PaperQA's process_file records a PDF as failed for any Exception, and raises most of them again, which cancels
+    every PDF still waiting. This is not an Exception, so it passes through to stop_between_pdfs, which drops it.
+    """
+
+
+class _RemovalStopped(Exception):
+    """Raised before PaperQA removes anything from the index, when PDFs disappeared since the last check."""
 
 
 def stop_requested() -> bool:
@@ -71,8 +121,81 @@ def stop_requested() -> bool:
     return bool(stop_file) and Path(stop_file).exists()
 
 
+def note_skipped(pdf: str) -> None:
+    """Remember a PDF that has disappeared, and name it in the file the app asked for, when it did.
+
+    That file only tells the page, so one that cannot be written does not end the rebuild.
+    """
+    if pdf in run_state["skipped"]:
+        return
+    run_state["skipped"].append(pdf)
+    skipped_file = os.environ.get(rebuild_client.SKIPPED_ENV)
+    if skipped_file:
+        names = json.dumps(run_state["skipped"])
+        with contextlib.suppress(OSError):
+            rebuild_estimate.while_locked(lambda: Path(skipped_file).write_text(names, encoding="utf-8"))
+
+
+def note_gone(pdfs: list[str]) -> None:
+    """Note PDFs that have disappeared: each by name, unless the whole PDF folder has disappeared with them."""
+    if run_state["folder_gone"] is None:
+        run_state["folder_gone"] = rebuild_client.describe_missing_folder(PAPER_DIR)
+    if run_state["folder_gone"] is None:
+        for pdf in pdfs:
+            note_skipped(pdf)
+
+
+def pdf_is_gone(path) -> bool:
+    """Say whether a PDF is no longer there. Asked only once reading it has failed, so no other PDF is held up."""
+    return not os.path.exists(path)
+
+
+def note_listed(files_filter):
+    """Wrap the filter PaperQA passes each file through as it lists the PDF folder, to keep what it found.
+
+    This is how the rebuild knows what PaperQA found without listing the folder again.
+    """
+
+    def allow_and_note(path):
+        allowed = files_filter(path)
+        if allowed:
+            run_state["listed"].add(pdf_under_folder(path))
+        return allowed
+
+    return allow_and_note
+
+
+def compare_listing() -> None:
+    """Note the PDFs that disappeared between the last check of the folder and PaperQA listing it, once."""
+    if run_state["compared"]:
+        return
+    run_state["compared"] = True
+    gone = run_state["checked"] - run_state["listed"]
+    if gone:
+        note_gone(sorted(gone))
+
+
+def check_before_removing(index_files: dict[str, str]) -> None:
+    """Raise _RemovalStopped when PaperQA is about to remove PDFs from the index that the last check still saw.
+    index_files is PaperQA's file list for the index.
+
+    It also raises when PaperQA found none of the PDFs the last check saw, whatever the index holds, as the folder
+    is then as good as missing. PDFs that were already missing at the last check are removed as usual.
+    """
+    gone = run_state["checked"] - run_state["listed"]
+    if not gone:
+        return
+    if run_state["listed"] and not gone & {normalize_file_location(file) for file in index_files}:
+        return
+    compare_listing()
+    if run_state["folder_gone"] is None:
+        run_state["exit_code"] = rebuild_client.PDFS_GONE_EXIT_CODE
+    raise _RemovalStopped
+
+
 class _StopCheckingSemaphore:
-    """Stands in for PaperQA's concurrency limit, and turns a PDF away once a stop was asked for.
+    """Stands in for PaperQA's concurrency limit, and turns a PDF away once a stop was asked for, or once the PDF
+    folder has disappeared.
 
     PaperQA queues every PDF at once and each takes its turn at this limit, so the turn is the moment a PDF
     starts. A PDF past this point is finished and saved as usual.
@@ -83,9 +206,9 @@ class _StopCheckingSemaphore:
 
     async def __aenter__(self):
         await self._inner.__aenter__()
-        if stop_requested():
+        if run_state["folder_gone"] or stop_requested():
             await self._inner.__aexit__(None, None, None)
-            raise _StopRequested
+            raise _FolderGone if run_state["folder_gone"] else _StopRequested
         return self
 
     async def __aexit__(self, *exc_info):
@@ -93,7 +216,8 @@ class _StopCheckingSemaphore:
 
 
 def stop_between_pdfs(process_file):
-    """Wrap PaperQA's per-PDF step so that no new PDF starts after a stop was asked for.
+    """Wrap PaperQA's per-PDF step so that no new PDF starts after a stop was asked for or the PDF folder
+    disappeared, and so that a PDF that has disappeared is skipped without ending the build.
 
     Nothing is cancelled or killed: PDFs under way finish, and PaperQA's own closing save of the index runs.
     """
@@ -102,10 +226,15 @@ def stop_between_pdfs(process_file):
     async def stoppable_process_file(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
         bound.arguments["semaphore"] = _StopCheckingSemaphore(bound.arguments["semaphore"])
+        # PaperQA has listed the folder by the time it passes the first PDF here.
+        compare_listing()
         try:
             return await process_file(*bound.args, **bound.kwargs)
         except _StopRequested:
             stop_state["skipped"] += 1
+        except (_FolderGone, _PdfGone):
+            # Already noted in run_state. The PDF is neither indexed nor recorded as failed.
+            return None
 
     return stoppable_process_file
 
@@ -132,17 +261,24 @@ def mark_started(aadd):
     without an error of its own. When another PDF's error ends the build, PaperQA cancels the PDF it had just begun
     reading, usually while that PDF waits for its first answer: it counts only if one of its calls was answered,
     which CostCounter notes through reading_pdf.
+
+    A PDF that has disappeared by then is noted and passed over instead (#214), and it too counts only if one of its
+    calls was answered.
     """
     signature = inspect.signature(aadd)
 
     async def aadd_and_mark(*args, **kwargs):
-        pdf = pdf_under_folder(signature.bind(*args, **kwargs).arguments["path"])
+        path = signature.bind(*args, **kwargs).arguments["path"]
+        pdf = pdf_under_folder(path)
         token = reading_pdf.set(pdf)
         try:
             result = await aadd(*args, **kwargs)
         except asyncio.CancelledError:
             raise
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, Exception) and pdf_is_gone(path):
+                note_gone([pdf])
+                raise _PdfGone from error
             note_started(pdf)
             raise
         finally:
@@ -168,8 +304,9 @@ def commit_landed(meta_before: str | None, meta_after: str | None) -> bool:
 
 
 def lock_capped_index(search_index_class):
-    """Return PaperQA's index class, changed so that a rebuild cannot wait hours for the writer lock, and so
-    that a write that fails with "Access is denied" is tried again.
+    """Return PaperQA's index class, changed so that a rebuild cannot wait hours for the writer lock, so that a
+    write that fails with "Access is denied" is tried again, and so that PDFs that disappeared since the rebuild
+    last checked the folder are not removed (see check_before_removing).
 
     PaperQA tries for the index folder's writer lock up to 1000 times, waiting up to a minute between tries.
     On Windows a write that fails with "Access is denied" leaves its writer holding that lock, so the next
@@ -241,6 +378,10 @@ def lock_capped_index(search_index_class):
             await self.try_write(lambda: save_index(self))
             self.unsaved.clear()
 
+        async def remove_from_index(self, file_location):
+            check_before_removing(await self.index_files)
+            await super().remove_from_index(file_location)
+
         async def delete_document(self, file_location):
             # PaperQA's removal saves the index straight away, through save_index above.
             self.unsaved.append(("delete", file_location))
@@ -291,13 +432,40 @@ def print_missing_listed(missing: list[str]) -> None:
         print(f"NOT IN FOLDER: {file_location}")
 
 
-async def async_main():
-    """Rebuild the PaperQA directory index and print a short before/after status summary."""
+def stopped_before_building() -> bool:
+    """Say whether the build ended before PaperQA changed the index, because the PDF folder or PDFs in it had
+    disappeared, and print a message saying so when it did."""
+    if run_state["folder_gone"] and not run_state["listed"]:
+        run_state["exit_code"] = rebuild_client.NO_FOLDER_EXIT_CODE
+        print(run_state["folder_gone"])
+    elif run_state["exit_code"] == rebuild_client.PDFS_GONE_EXIT_CODE:
+        for pdf in run_state["skipped"]:
+            print(f"MISSING: {pdf}")
+        print(rebuild_client.describe_pdfs_gone(len(run_state["skipped"])))
+    else:
+        return False
+    print(NOTHING_CHANGED_NOTE)
+    return True
+
+
+def count_left(index_dir: Path) -> int:
+    """Return how many of the PDFs the last check saw are not in the index, leaving out those that failed or were
+    skipped. Does not look in the PDF folder, which has disappeared when this is asked."""
+    return len(run_state["checked"] - get_index_entries(index_dir) - set(run_state["skipped"]))
+
+
+async def async_main(files_in_scope: set[str] | None = None, files_to_index: list[str] = ()):
+    """Rebuild the PaperQA directory index and print a short before/after status summary.
+
+    files_in_scope is what the last check of the PDF folder found, and files_to_index the PDFs the estimate counted.
+    """
     active_index_dir = get_active_index_dir()
     allowed_paths = get_allowed_paths()
     if allowed_paths:
         # A row whose PDF is not in the folder is never indexed, so it is named instead of counted (#187).
-        missing = get_missing_listed_files(get_files_in_scope(PAPER_DIR))
+        missing = get_missing_listed_files(
+            get_files_in_scope(PAPER_DIR) if files_in_scope is None else files_in_scope
+        )
         print(f"Manifest PDFs: {len(allowed_paths) - len(missing)}")
         if missing:
             print(f"Manifest rows without a PDF in the folder: {len(missing)}")
@@ -310,8 +478,11 @@ async def async_main():
         print(f"Retrying {cleared_failed_documents} previously failed PDFs in the active index.")
     rebuild_error = None
     stop_state["skipped"] = 0
-    run_state["failed"] = False
-    run_state["started"] = []
+    run_state.update(new_run_state())
+    if files_in_scope is not None:
+        run_state["checked"] = set(files_in_scope)
+        for pdf in sorted(set(files_to_index) - files_in_scope):
+            note_skipped(pdf)
     paperqa_search = importlib.import_module("paperqa.agents.search")
     original_process_file = paperqa_search.process_file
     original_search_index = paperqa_search.SearchIndex
@@ -319,17 +490,27 @@ async def async_main():
     paperqa_search.SearchIndex = capped_search_index = lock_capped_index(original_search_index)
     original_aadd = Docs.aadd
     Docs.aadd = mark_started(original_aadd)
+    index_settings = settings.agent.index
+    original_files_filter = index_settings.files_filter
+    index_settings.files_filter = note_listed(original_files_filter)
     try:
-        await get_directory_index(settings=settings, build=True)
+        with contextlib.suppress(_RemovalStopped):
+            await get_directory_index(settings=settings, build=True)
+        compare_listing()
     except* Exception as exc_group:
         rebuild_error = exc_group
+        # An error from a folder that has disappeared, such as one raised while PaperQA lists it.
+        note_gone([])
     finally:
+        index_settings.files_filter = original_files_filter
         paperqa_search.process_file = original_process_file
         paperqa_search.SearchIndex = original_search_index
         Docs.aadd = original_aadd
         # A writer left by a failed write keeps the folder's writer lock until the process ends.
         for search_index in capped_search_index.opened:
             release_writer(search_index)
+    if stopped_before_building():
+        return
     if stop_state["skipped"]:
         print(
             f"Stopped at your request: {stop_state['skipped']} PDFs were not started. "
@@ -350,7 +531,14 @@ async def async_main():
     print(f"Failed PDFs: {len(failed_files)}")
     for file_location in failed_files:
         print(f"FAILED: {file_location}")
-    if rebuild_error:
+    if run_state["skipped"]:
+        print(rebuild_client.describe_skipped(len(run_state["skipped"])))
+        for pdf in run_state["skipped"]:
+            print(f"SKIPPED: {pdf}")
+    if run_state["folder_gone"]:
+        run_state["exit_code"] = rebuild_client.FOLDER_GONE_EXIT_CODE
+        print(rebuild_client.describe_folder_gone(PAPER_DIR, count_left(active_index_dir)))
+    elif rebuild_error:
         # PaperQA's build stops every PDF still to do once one of them raises, so those are not indexed.
         run_state["failed"] = True
         left = len(get_files_to_index(active_index_dir))
@@ -425,10 +613,14 @@ def started_files(files: list[str]) -> list[str]:
 
 def estimate_started(files: list[str], before):
     """Return the estimate for the PDFs to index that this rebuild started: the one made before it when it started
-    them all, or one worked out again for those alone after a stop or a failure. Makes no paid calls."""
+    them all, or one worked out again for those alone after a stop, a failure or a skipped PDF. Makes no paid
+    calls."""
     chosen = started_files(files)
     if len(chosen) == len(files):
         return before
+    if run_state["folder_gone"]:
+        # The PDFs cannot be read again, and reading none of them would look like PDFs with no text.
+        return None
     try:
         return rebuild_estimate.estimate_files(settings, PAPER_DIR, chosen, local=bool(local_llm.load_config()))
     except Exception as error:
@@ -465,9 +657,11 @@ def report_costs(costs: dict[str, float], usage: dict | None = None, estimate=No
         Path(cost_file).write_text(json.dumps(costs | comparison), encoding="utf-8")
 
 
-async def rebuild_counting_costs(files: list[str] = (), before=None) -> None:
+async def rebuild_counting_costs(
+    files: list[str] = (), before=None, files_in_scope: set[str] | None = None
+) -> None:
     """Rebuild the index and report what it cost by LiteLLM's price list, against the estimate made before it for
-    these PDFs, even if it fails part way."""
+    these PDFs, even if it fails part way. files_in_scope is what the last check of the PDF folder found."""
     counter = CostCounter()
     GLOBAL_COST_TRACKER.add_callback(counter)
     # Off by default; the calls PaperQA makes from here on are counted.
@@ -475,11 +669,20 @@ async def rebuild_counting_costs(files: list[str] = (), before=None) -> None:
     original_enricher = Settings.make_media_enricher
     Settings.make_media_enricher = mark_enrichment(original_enricher)
     try:
-        await async_main()
+        await async_main(files_in_scope, files)
     finally:
         Settings.make_media_enricher = original_enricher
         GLOBAL_COST_TRACKER._callbacks.remove(counter)
-        report_costs(counter.costs, counter.usage, estimate_started(list(files), before))
+        # Nothing was paid when nothing was built.
+        if run_state["exit_code"] not in NOTHING_BUILT_EXIT_CODES:
+            report_costs(counter.costs, counter.usage, estimate_started(list(files), before))
+
+
+def print_anyway(line: str) -> None:
+    """Print a line naming PDFs, escaping the characters of a name that the terminal's encoding does not have, so
+    such a name never stops a rebuild."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(line.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
 def describe_removed(files: list[str]) -> str | None:
@@ -495,20 +698,27 @@ def describe_removed(files: list[str]) -> str | None:
     )
 
 
-def print_estimate():
-    """Print which PDFs the rebuild removes from the index, if any, and the rough cost and time of indexing the ones
-    that are not in it yet, and return the PDFs to index and the estimate. Makes no paid calls."""
+def print_estimate(files_in_scope: set[str]):
+    """Print which PDFs the rebuild removes from the index, if any, the rough cost and time of indexing the PDFs that
+    are not in it yet, and the identical PDFs in the library, and return the PDFs to index and the estimate. Makes
+    no paid calls.
+
+    files_in_scope is what the check before it found, as the folder can be on a slow synced drive.
+    """
     active_index_dir = get_active_index_dir()
-    # Read once for both lists, as the folder can be on a slow synced drive.
-    in_scope = get_files_in_scope(PAPER_DIR) if PAPER_DIR.exists() else set()
-    removed = describe_removed(get_out_of_scope_files(active_index_dir, files_in_scope=in_scope))
+    removed = describe_removed(get_out_of_scope_files(active_index_dir, files_in_scope=files_in_scope))
     if removed:
-        print(removed)
-    files = get_files_to_index(active_index_dir, files_in_scope=in_scope)
-    result = rebuild_estimate.estimate_files(settings, PAPER_DIR, files, local=bool(local_llm.load_config()))
+        print_anyway(removed)
+    files = get_files_to_index(active_index_dir, files_in_scope=files_in_scope)
+    result = rebuild_estimate.estimate_files(
+        settings, PAPER_DIR, files, local=bool(local_llm.load_config()), in_scope=files_in_scope
+    )
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):
         print(f"- {line}")
+    if result.identical:
+        for line in identical_pdfs.describe(result.identical, paper_list=bool(get_allowed_paths())):
+            print_anyway(line)
     return files, result
 
 
@@ -521,23 +731,19 @@ def folder_missing() -> bool:
     return bool(message)
 
 
-def no_pdfs() -> bool:
-    """Say whether the PDF folder holds no PDF this rebuild would index, and print a message saying why when so."""
+def check_folder() -> tuple[int | None, set[str]]:
+    """Return the PDFs in scope in the PDF folder, with the exit code to stop with when a build would find none,
+    and so empty the index, or None. Prints a message saying why when it is to stop."""
+    if folder_missing():
+        return rebuild_client.NO_FOLDER_EXIT_CODE, set()
     files_in_scope = get_files_in_scope(PAPER_DIR)
     if files_in_scope:
-        return False
+        return None, files_in_scope
     print_missing_listed(get_missing_listed_files(files_in_scope))
     _manifest_scope, recurse = saved_scope()
     print(rebuild_client.describe_no_pdfs(PAPER_DIR, len(get_allowed_paths()), recurse))
     print(NOTHING_CHANGED_NOTE)
-    return True
-
-
-def cannot_build() -> int | None:
-    """Return the exit code to stop with when a build would find no PDFs, and so empty the index, or None."""
-    if folder_missing():
-        return rebuild_client.NO_FOLDER_EXIT_CODE
-    return rebuild_client.NO_PDFS_EXIT_CODE if no_pdfs() else None
+    return rebuild_client.NO_PDFS_EXIT_CODE, set()
 
 
 def choose_library(name: str | None) -> libraries.Library:
@@ -567,13 +773,17 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(libraries.describe(FIRST_LIBRARY)))
         return 2
     print(f"Library: {library.name}")
-    if (exit_code := cannot_build()) is not None:
+    exit_code, files_in_scope = check_folder()
+    if exit_code is not None:
         return exit_code
-    files, before = print_estimate()
+    files, before = print_estimate(files_in_scope)
     # The estimate reads PDFs, which can take a while, and the folder or its PDFs may have gone since.
-    if (exit_code := cannot_build()) is not None:
+    exit_code, files_in_scope = check_folder()
+    if exit_code is not None:
         return exit_code
-    asyncio.run(rebuild_counting_costs(files, before))
+    asyncio.run(rebuild_counting_costs(files, before, files_in_scope))
+    if run_state["exit_code"] is not None:
+        return run_state["exit_code"]
     if run_state["failed"]:
         return rebuild_client.FAILED_EXIT_CODE
     return rebuild_client.STOPPED_EXIT_CODE if stop_state["skipped"] else 0

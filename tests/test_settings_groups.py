@@ -216,6 +216,13 @@ def test_describe_setting_shows_the_label_and_current_value():
     assert line == "**Embedding model:** `text-embedding-3-small`"
 
 
+def test_record_answer_settings_names_the_index_a_moved_library_uses(tmp_path):
+    settings = _real_settings(tmp_path)
+    settings.agent.index.name = "pqa_index_from_the_old_folder"
+
+    assert settings_groups.record_answer_settings(settings)["index"] == "pqa_index_from_the_old_folder"
+
+
 def test_describe_line_shows_a_label_and_value_as_markdown():
     assert settings_groups.describe_line("Answer length", "about 50 words") == "**Answer length:** `about 50 words`"
 

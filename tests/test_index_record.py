@@ -4,7 +4,7 @@ from unittest import mock
 
 import pytest
 
-from pdf_research_assistant import index_record, settings_groups
+from pdf_research_assistant import index_folders, index_record, settings_groups
 
 
 def _real_settings(paper_dir: Path):
@@ -47,6 +47,8 @@ def test_remember_saves_the_index_name_and_its_settings_beside_the_index_folders
 def test_remember_leaves_the_file_alone_when_it_already_holds_this_index(tmp_path):
     settings = _real_settings(tmp_path)
     index_dir = _index_dir(settings)
+    index_record.remember(settings, index_dir)
+    # The next page load settles which folder the index is named after.
     index_record.remember(settings, index_dir)
 
     with mock.patch.object(Path, "write_text") as write_text:
@@ -177,3 +179,44 @@ def test_find_changes_still_warns_when_no_recorded_value_differs(tmp_path):
     )
 
     assert index_record.find_changes(settings, _index_dir(settings)) == {"index": "old-index", "settings": []}
+
+
+def _move(settings, folder: Path, named_after: Path):
+    """Point the settings at a moved folder, as bootstrap does once index_folders has settled it."""
+    root = Path(settings.agent.index.index_directory)
+    index_folders.remember(root, str(folder), str(named_after))
+    settings.agent.index.paper_directory = folder
+
+
+def test_remember_keeps_the_folder_a_moved_librarys_index_is_named_after(tmp_path):
+    settings = _real_settings(tmp_path)
+    index_dir = _index_dir(settings)
+    _move(settings, tmp_path / "new", tmp_path)
+
+    assert index_record.remember(settings, index_dir) is True
+
+    record = index_record.load(index_dir)
+    assert record["values"]["paper_directory"] == str(tmp_path / "new")
+    assert record["named_after"] == str(tmp_path)
+
+
+def test_find_changes_leaves_out_a_moved_folder_because_it_keeps_the_index(tmp_path):
+    settings = _real_settings(tmp_path)
+    old_dir = _index_dir(settings)
+    index_record.remember(settings, old_dir)
+    _move(settings, tmp_path / "new", tmp_path)
+    settings.parsing.reader_config["chunk_chars"] = 3000
+
+    changes = index_record.find_changes(settings, old_dir.parent / "another-index")
+
+    assert [item["key"] for item in changes["settings"]] == ["chunk_chars"]
+
+
+def test_find_changes_lists_a_folder_with_different_pdfs(tmp_path):
+    settings = _real_settings(tmp_path)
+    index_record.remember(settings, _index_dir(settings))
+    settings.agent.index.paper_directory = tmp_path / "different"
+
+    changes = index_record.find_changes(settings, _index_dir(settings))
+
+    assert [item["key"] for item in changes["settings"]] == ["paper_directory"]

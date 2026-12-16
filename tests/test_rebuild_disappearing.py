@@ -115,9 +115,13 @@ def library(monkeypatch, request):
         # Where PaperQA waits for the embeddings.
         await asyncio.sleep(0)
 
-    def estimate_files(settings, paper_dir, files, local=False):
+    def estimate_files(settings, paper_dir, files, local=False, in_scope=None):
         made.estimated.append(list(files))
-        return None
+        return module.rebuild_estimate.RebuildEstimate(
+            pdfs=len(files), read=0, pages=0, embedding_model="text-embedding-3-small", embedding_tokens=0,
+            embedding_cost=0.0, citation_pdfs=0, citation_model="gpt-4o-mini", citation_cost=0.0,
+            enrichment_model=None, pictures=0, enrichment_cost=0.0, seconds=0.0,
+        )
 
     clear_failed = module.clear_failed_documents_from_active_index
 
@@ -212,8 +216,8 @@ def test_a_new_pdf_gone_during_the_estimate_is_skipped_and_named(library):
     library.add("a.pdf", "b.pdf")
     estimate = library.module.print_estimate
 
-    def estimate_then_remove():
-        result = estimate()
+    def estimate_then_remove(files_in_scope):
+        result = estimate(files_in_scope)
         library.remove("b.pdf")
         return result
 

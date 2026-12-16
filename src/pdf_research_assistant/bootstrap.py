@@ -25,7 +25,18 @@ load_dotenv(PROJECT_ROOT / ".env")
 from paperqa import Settings
 from paperqa.settings import AgentSettings, AnswerSettings, IndexSettings, ParsingSettings
 
-from pdf_research_assistant import libraries, local_llm, paper_list, rate_profiles, saved_answers, saved_settings, scope_change, settings_groups
+from pdf_research_assistant import (
+    index_folders,
+    index_record,
+    libraries,
+    local_llm,
+    paper_list,
+    rate_profiles,
+    saved_answers,
+    saved_settings,
+    scope_change,
+    settings_groups,
+)
 from pdf_research_assistant.pdf_parser import parse_pdf_with_fallback
 
 # Avoid reusing opened Tantivy indexes across different asyncio event loops.
@@ -188,9 +199,9 @@ def iter_index_file_archives(index_dir: Path) -> list[Path]:
 
 
 def get_active_index_dir(settings: Settings | None = None) -> Path:
-    """Return the active PaperQA index directory for the current settings hash."""
+    """Return the folder of the index PaperQA uses with these settings."""
     current_settings = settings or build_settings()
-    return Path(current_settings.agent.index.index_directory) / current_settings.get_index_name()
+    return Path(current_settings.agent.index.index_directory) / index_folders.active_name(current_settings)
 
 
 def get_indexed_doc_count(index_dir: Path | None = None) -> int:
@@ -282,14 +293,17 @@ def get_unindexed_files(
     return sorted(files_in_scope - get_index_entries(index_dir))
 
 
-def get_files_to_index(index_dir: Path, paper_dir: Path | None = None) -> list[str]:
+def get_files_to_index(
+    index_dir: Path, paper_dir: Path | None = None, files_in_scope: set[str] | None = None
+) -> list[str]:
     """Return the PDFs a rebuild will index, as paths under the PDF folder: the ones the index does not list yet,
-    and the ones that failed before and are still in scope, which the rebuild tries again.
+    and the ones that failed before and are still in scope, which the rebuild tries again. files_in_scope is as in
+    get_unindexed_files.
     """
     paper_dir = paper_dir or PAPER_DIR
     if not paper_dir.exists():
         return []
-    in_scope = get_files_in_scope(paper_dir)
+    in_scope = get_files_in_scope(paper_dir) if files_in_scope is None else files_in_scope
     failed = {normalize_file_location(file, paper_dir=paper_dir) for file in get_failed_files(index_dir)}
     return sorted((in_scope - get_index_entries(index_dir)) | (failed & in_scope))
 
@@ -398,5 +412,8 @@ def build_settings(library: libraries.Library | None = None) -> Settings:
     # A rate profile saved in the sidebar replaces this one when saved_settings.apply runs.
     rate_profiles.apply_profile(settings, rate_profiles.DEFAULT_PROFILE)
     saved_settings.apply(settings)
+    # Last, because the name follows the index settings too. PaperQA's own name would change with the PDF folder.
+    folder = index_folders.find_folder(settings, index_record.load_from(index_dir))
+    settings.agent.index.name = index_folders.index_name(settings, folder)
     return settings
 

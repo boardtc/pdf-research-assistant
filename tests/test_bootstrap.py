@@ -24,7 +24,9 @@ class _CaptureConfig:
 
 
 class _CaptureSettings(_CaptureConfig):
-    pass
+    def get_index_name(self):
+        # How the real name follows the PDF folder is tested in test_index_folders.py and test_libraries_app.py.
+        return "pqa_index_test"
 
 
 def _write_files_zip(index_dir: Path, shard_name: str, payload: dict) -> None:
@@ -422,7 +424,7 @@ def test_get_indexed_doc_count_leaves_out_the_saved_answers_beside_the_indexes(b
 
 def test_get_active_index_dir_returns_current_settings_shard_path(bootstrap_module, workspace_tmp_path):
     fake_settings = SimpleNamespace(
-        agent=SimpleNamespace(index=SimpleNamespace(index_directory=workspace_tmp_path / "index")),
+        agent=SimpleNamespace(index=SimpleNamespace(index_directory=workspace_tmp_path / "index", name=None)),
         get_index_name=mock.Mock(return_value="pqa_index_active"),
     )
 
@@ -430,6 +432,25 @@ def test_get_active_index_dir_returns_current_settings_shard_path(bootstrap_modu
 
     assert result == workspace_tmp_path / "index" / "pqa_index_active"
     fake_settings.get_index_name.assert_called_once_with()
+
+
+def test_get_active_index_dir_uses_the_name_given_to_paperqa(bootstrap_module, workspace_tmp_path):
+    fake_settings = SimpleNamespace(
+        agent=SimpleNamespace(index=SimpleNamespace(index_directory=workspace_tmp_path, name="pqa_index_kept")),
+        get_index_name=mock.Mock(return_value="pqa_index_other"),
+    )
+
+    assert bootstrap_module.get_active_index_dir(fake_settings) == workspace_tmp_path / "pqa_index_kept"
+
+
+def test_get_files_to_index_does_not_read_the_folder_again_when_given_what_it_holds(bootstrap_module, workspace_tmp_path):
+    with mock.patch.object(bootstrap_module, "get_files_in_scope") as read_folder:
+        files = bootstrap_module.get_files_to_index(
+            workspace_tmp_path / "none", workspace_tmp_path, files_in_scope={"a.pdf"}
+        )
+
+    assert files == ["a.pdf"]
+    read_folder.assert_not_called()
 
 
 def test_get_indexed_doc_count_normalizes_absolute_indexed_paths_before_manifest_comparison(

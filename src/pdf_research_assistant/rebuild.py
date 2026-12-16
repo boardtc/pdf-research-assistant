@@ -21,6 +21,7 @@ from tenacity import stop_after_attempt
 
 from pdf_research_assistant import (
     identical_pdfs,
+    index_folders,
     index_record,
     libraries,
     local_llm,
@@ -40,6 +41,7 @@ from pdf_research_assistant.bootstrap import (
     get_index_entries,
     get_indexed_doc_count,
     get_missing_listed_files,
+    get_out_of_scope_files,
     normalize_file_location,
     saved_scope,
     use_library,
@@ -85,6 +87,8 @@ enriching = contextvars.ContextVar("enriching", default=False)
 # The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
 reading_pdf = contextvars.ContextVar("reading_pdf", default=None)
 ESTIMATE_HEADING = "Rough estimate before starting:"
+# PDFs named before it says how many more there are.
+REMOVED_NAMES_SHOWN = 5
 NOTHING_CHANGED_NOTE = "Nothing was indexed, and nothing was removed from the index."
 # How a rebuild ends when the PDF folder or PDFs in it disappear before PaperQA changes the index.
 NOTHING_BUILT_EXIT_CODES = (rebuild_client.NO_FOLDER_EXIT_CODE, rebuild_client.PDFS_GONE_EXIT_CODE)
@@ -397,8 +401,8 @@ def summarize_exception_messages(error: BaseException) -> list[str]:
 
 
 def get_active_index_dir() -> Path:
-    """Return the active PaperQA index directory for the current settings hash."""
-    return Path(settings.agent.index.index_directory) / settings.get_index_name()
+    """Return the folder of the index PaperQA uses with the current settings."""
+    return Path(settings.agent.index.index_directory) / index_folders.active_name(settings)
 
 
 def clear_failed_documents_from_active_index(index_dir: Path) -> int:
@@ -681,12 +685,33 @@ def print_anyway(line: str) -> None:
     print(line.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
-def print_estimate():
-    """Print the rough cost and time of indexing the PDFs that are not in the index yet, and the identical PDFs in
-    the library, and return the PDFs to index and the estimate. Makes no paid calls."""
-    files = get_files_to_index(get_active_index_dir())
+def describe_removed(files: list[str]) -> str | None:
+    """Say which PDFs this rebuild will take out of the index, or return None when there are none."""
+    if not files:
+        return None
+    are = "1 PDF in the index is" if len(files) == 1 else f"{len(files)} PDFs in the index are"
+    names = ", ".join(files[:REMOVED_NAMES_SHOWN])
+    hidden = len(files) - REMOVED_NAMES_SHOWN
+    return (
+        f"{are} no longer in the PDF folder or in scope, so this rebuild removes "
+        f"{'it' if len(files) == 1 else 'them'} from the index: {names}" + (f" and {hidden} more" if hidden > 0 else "")
+    )
+
+
+def print_estimate(files_in_scope: set[str]):
+    """Print which PDFs the rebuild removes from the index, if any, the rough cost and time of indexing the PDFs that
+    are not in it yet, and the identical PDFs in the library, and return the PDFs to index and the estimate. Makes
+    no paid calls.
+
+    files_in_scope is what the check before it found, as the folder can be on a slow synced drive.
+    """
+    active_index_dir = get_active_index_dir()
+    removed = describe_removed(get_out_of_scope_files(active_index_dir, files_in_scope=files_in_scope))
+    if removed:
+        print_anyway(removed)
+    files = get_files_to_index(active_index_dir, files_in_scope=files_in_scope)
     result = rebuild_estimate.estimate_files(
-        settings, PAPER_DIR, files, local=bool(local_llm.load_config()), in_scope=get_files_in_scope(PAPER_DIR)
+        settings, PAPER_DIR, files, local=bool(local_llm.load_config()), in_scope=files_in_scope
     )
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):
@@ -748,10 +773,10 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(libraries.describe(FIRST_LIBRARY)))
         return 2
     print(f"Library: {library.name}")
-    exit_code, _files_in_scope = check_folder()
+    exit_code, files_in_scope = check_folder()
     if exit_code is not None:
         return exit_code
-    files, before = print_estimate()
+    files, before = print_estimate(files_in_scope)
     # The estimate reads PDFs, which can take a while, and the folder or its PDFs may have gone since.
     exit_code, files_in_scope = check_folder()
     if exit_code is not None:

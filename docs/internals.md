@@ -45,6 +45,7 @@ The modules in `src/pdf_research_assistant/`:
 | `identical_pdfs.py` | Finds PDFs that are byte-identical copies of one another, for the rebuild estimate |
 | `bootstrap.py` | Reads `.env`, finds the PDFs and the index of the library in use, and builds the PaperQA settings everything else uses |
 | `libraries.py` | Libraries in `libraries.json`: adding, removing and switching, and each library's index folder |
+| `index_folders.py` | Which PDF folder a library's indexes are named after, so an index is kept when its PDF folder moves |
 | `paper_list.py` | Hands PaperQA the paper list's rows when it indexes PDFs, keyed by each path as PaperQA looks it up (with backslashes on Windows) and keeping each row's citation as written |
 | `pdf_parser.py` | Reads PDFs, with a fallback for some PDFs whose fonts the usual reader cannot decode, and a second reading of ProQuest Ebook Central chapters whose italic words and citation years the usual reader moves to the end of the line |
 | `query_once.py` | Answers one question in its own process, for the app and the CLI |
@@ -111,7 +112,8 @@ These are created as you use the app. The ones in the project folder are ignored
 | `libraries.json` | project folder | The libraries (name, PDF folder, paper list, index folder) and the one in use; absent until a library is added, when the `.env` setup is the only library |
 | `exhaustive_runs/` | project folder | One folder per exhaustive search run |
 | `index_names.json` | the library's index folder | Friendly index names |
-| `last_index.json` | the library's index folder | The settings of the last built index, for the changed-settings warning |
+| `last_index.json` | the library's index folder | The settings of the last built index, for the changed-settings warning, and the folder it is named after if its PDF folder has moved since |
+| `index_folders.json` | the library's index folder | For each PDF folder the library has used, the folder its indexes are named after |
 | `rebuild.log` | the library's index folder | Output of the last rebuild started from the app |
 | `rebuild.stop` | the library's index folder | Written by **Stop rebuild** to ask a running rebuild to stop |
 | `rebuild.cost.json` | the library's index folder | What the last rebuild started from the app cost by LiteLLM's price list, the usage its responses reported (calls, prompt and reply tokens) and the estimate for the PDFs it started, by kind of call |

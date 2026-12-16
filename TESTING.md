@@ -147,7 +147,8 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_local_llm.py` | Local LLM settings and the local request timeout |
 | `tests/test_index_names.py` | Friendly index names |
 | `tests/test_libraries.py` | Libraries in `libraries.json`: the first library from `.env`, adding, removing and switching |
-| `tests/test_libraries_app.py` | Two libraries with hand-written index files in the real Streamlit page: switching, Add library, the rebuild estimate, answer search and a question after switching (integration) |
+| `tests/test_libraries_app.py` | Two libraries with hand-written index files in the real Streamlit page: switching, Add library, the rebuild estimate, answer search and a question after switching, and one library whose PDF folder moves (integration) |
+| `tests/test_index_folders.py` | Keeping a library's index when its PDF folder moves, and telling a moved folder from a different set of PDFs |
 | `tests/test_index_record.py` | The record of the last built index's settings |
 | `tests/test_saved_answers.py` | Keeping, searching and deleting previous answers, in a real PaperQA answers index |
 | `tests/test_paper_list.py` | How PaperQA is given the paper list (`manifest.csv`): rows found by the path PaperQA looks up on Windows and elsewhere, and each row's own citation kept |

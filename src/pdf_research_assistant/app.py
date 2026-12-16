@@ -128,7 +128,7 @@ QUESTION_BOX_STYLE = (
     "{ min-height: 9.5rem !important; max-height: 60vh !important; }</style>"
 )
 REBUILD_LOCKED_NOTE ="These cannot be changed while the index is being rebuilt."
-REBUILD_FINISHED_NOTICE = "The index rebuild has finished. This page shows what the index holds now."
+REBUILD_FINISHED_NOTICE = "The index rebuild has finished."
 REBUILD_FAILED_NOTICE = "The index rebuild stopped unexpectedly, so the index may be incomplete."
 REBUILD_NO_FOLDER_NOTICE = (
     "The index rebuild did not start, because the PDF folder could not be found. Nothing was indexed or removed "
@@ -165,6 +165,15 @@ REBUILD_INDEX_STATE_LEFT = (
 )
 REBUILD_INDEX_STATE_UNUSABLE = (
     "The index's file list cannot be read, so the index may be damaged. Rebuild it before asking questions."
+)
+REBUILD_OTHER_INDEX_NOTE = (
+    "This rebuild was of the index {index}. The settings have changed since, so the rest of this page is about "
+    "the index now in use."
+)
+REBUILD_DISMISS_LABEL = "Dismiss"
+REBUILD_DISMISS_HELP = (
+    "Takes this result off the page, in every browser tab. The end of `rebuild.log`, in the library's index folder, "
+    "keeps it until the next rebuild."
 )
 REBUILD_LOG_TITLE = "Show the end of the rebuild log"
 REBUILD_COST_MISSING_NOTE = "The rebuild ended without recording what it cost. Its log may say more."
@@ -1249,11 +1258,29 @@ def render_rebuild_result(result: dict | None) -> None:
             st.code("\n".join(result["lines"]))
 
 
+def render_kept_rebuild_result(active_index_dir: Path) -> None:
+    """Show how this library's last rebuild ended until the user dismisses it or a new rebuild starts."""
+    result = rebuild_client.get_result(active_index_dir)
+    if not result:
+        return
+    started = result["started"]
+    st.caption(f"Rebuild started on {started.day} {started:%B %Y} at {started:%H:%M}.")
+    index_dir = result["index_dir"]
+    if index_dir != active_index_dir:
+        name = describe_index_name(index_dir.name, index_names.get_name(index_dir))
+        st.info(REBUILD_OTHER_INDEX_NOTE.format(index=name))
+    render_rebuild_result(result)
+    # Keyed by the rebuild, so a click in a tab still showing an earlier result cannot dismiss a later one unseen.
+    if st.button(REBUILD_DISMISS_LABEL, key=f"rebuild_dismiss_{started.isoformat()}", help=REBUILD_DISMISS_HELP):
+        rebuild_client.dismiss_result(result)
+        st.rerun()
+
+
 def render_rebuild(
     settings, active_index_dir: Path, manifest_count: int, indexed_count: int, out_of_date: bool, busy: bool
 ) -> None:
     """Show the rebuild's result, progress or confirm step, or offer a rebuild when the index is out of date."""
-    render_rebuild_result(rebuild_client.take_result())
+    render_kept_rebuild_result(active_index_dir)
     if rebuild_client.get_run():
         render_rebuild_run()
     elif st.session_state.get("rebuild_pending"):

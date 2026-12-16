@@ -2,6 +2,7 @@ import json
 import pickle
 import sys
 import zlib
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -94,7 +95,7 @@ def test_start_forgets_the_result_of_an_earlier_rebuild(tmp_path):
 
     _start(tmp_path)
 
-    assert rebuild_client.take_result() is None
+    assert rebuild_client._state["result"] is None
 
 
 def test_get_run_is_none_when_no_rebuild_is_running():
@@ -158,6 +159,7 @@ def test_collect_result_ends_a_finished_rebuild_and_keeps_its_last_log_lines(tmp
         "cost": None,
         "comparison": None,
         "pdf_count": 3,
+        "started": run["started"],
     }
     assert rebuild_client.get_run() is None
 
@@ -168,12 +170,54 @@ def test_collect_result_reports_a_rebuild_that_stopped_with_an_error(tmp_path):
     assert rebuild_client.collect_result()["ok"] is False
 
 
-def test_take_result_hands_the_result_over_once(tmp_path):
+def test_get_result_is_none_when_no_rebuild_has_ended(tmp_path):
+    assert rebuild_client.get_result(tmp_path / "index" / "pqa_index_abc") is None
+
+
+def test_get_result_gives_the_same_result_each_time_it_is_asked(tmp_path):
+    run, _ = _start(tmp_path, _process(returncode=0))
+    result = rebuild_client.collect_result()
+
+    assert rebuild_client.get_result(run["index_dir"]) == result
+    assert rebuild_client.get_result(run["index_dir"]) == result
+
+
+def test_get_result_still_gives_the_result_when_the_library_uses_another_index(tmp_path):
     _start(tmp_path, _process(returncode=0))
     result = rebuild_client.collect_result()
 
-    assert rebuild_client.take_result() == result
-    assert rebuild_client.take_result() is None
+    # New index settings mean a new index folder beside the old one.
+    assert rebuild_client.get_result(tmp_path / "index" / "pqa_index_new") == result
+
+
+def test_get_result_keeps_another_librarys_result_back_until_that_library_is_in_use(tmp_path):
+    run, _ = _start(tmp_path, _process(returncode=0))
+    result = rebuild_client.collect_result()
+
+    assert rebuild_client.get_result(tmp_path / "index" / "libraries" / "Other" / "pqa_index_abc") is None
+    assert rebuild_client.get_result(run["index_dir"]) == result
+
+
+def test_dismiss_result_forgets_the_result_and_can_be_repeated(tmp_path):
+    run, _ = _start(tmp_path, _process(returncode=0))
+    result = rebuild_client.collect_result()
+
+    rebuild_client.dismiss_result(result)
+    rebuild_client.dismiss_result(result)
+
+    assert rebuild_client.get_result(run["index_dir"]) is None
+
+
+def test_dismiss_result_leaves_the_result_of_a_later_rebuild_alone(tmp_path):
+    _start(tmp_path, _process(returncode=0))
+    earlier = rebuild_client.collect_result()
+    run, _ = _start(tmp_path, _process(returncode=1))
+    later = rebuild_client.collect_result()
+
+    # Another browser tab still showed the earlier result.
+    rebuild_client.dismiss_result(earlier | {"started": datetime(2026, 1, 2, 9, 5)})
+
+    assert rebuild_client.get_result(run["index_dir"]) == later
 
 
 def test_read_log_tail_returns_only_the_last_lines(tmp_path):

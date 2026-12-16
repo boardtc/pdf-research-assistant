@@ -363,6 +363,8 @@ If PaperQA reports that a PDF is empty but the file opens normally, it may be im
 
 On Windows, writing the search index now and then fails with `Access is denied` on one of its new files. The rebuild then lets go of the failed writer, adds the PDFs not yet saved to a new one, and tries again, up to 5 times; each retry is a `Writing the index failed; trying again` line in the log. If the build still stops early, the log ends with how many PDFs are not indexed yet, `pdf-research-rebuild` exits with code 4, and the page says how many of the PDFs the index holds. Rebuilding again carries on from there.
 
+A rebuild also repairs the index. A PDF that the index lists but holds no text for can't be searched, so the page and the estimate count it as not indexed, and the rebuild indexes it again, which costs the same as a new PDF. The log says how many there were. Search entries left behind by PDFs removed earlier, which can push other papers out of the results, are cleared at no cost. Both could be left by rebuilds before this was fixed, so if you have removed or moved PDFs in the past, run `pdf-research-rebuild` once to clear them, even if the page says nothing needs indexing.
+
 #### When the PDF folder is missing
 
 If the library's PDF folder doesn't exist or can't be reached, such as one on an unplugged drive or a synced folder that is offline, the page names the folder and offers no rebuild. `pdf-research-rebuild` prints the same message before the estimate and exits with code 5. Nothing is indexed and nothing is removed, so an index you already have stays as it is, and questions can still search it. Reconnect the drive or correct the folder, then reload the page.
@@ -383,7 +385,7 @@ An indexed PDF deleted after PaperQA has listed the folder stays in the index un
 
 #### The rebuild estimate
 
-The estimate makes no paid calls. It counts only the PDFs the rebuild will index: those the index does not list yet, and those that failed before and are still in scope.
+The estimate makes no paid calls. It counts only the PDFs the rebuild will index: those the index does not list yet or holds no text for, and those that failed before and are still in scope.
 
 - **Embeddings**: the app opens the PDFs locally, counts their pages and reads the text of the middle page of each, counting its tokens with the embedding model's own tokenizer, to work out how much text each PDF holds. PaperQA splits that text into passages of `chunk_chars` characters, each repeating the last `overlap` characters of the one before (see [Chunk size](#chunk-size)), and sends them all to the embedding model (`settings.embedding`). The cost is that many tokens at the model's price in LiteLLM's price list.
 - **Citations**: a PDF with no citation in the paper list has its citation read from its first three pages by the answer model, in one call (see [Paper list](#paper-list)). The estimate counts a call for each PDF that has no row in the paper list, or a row without a citation. Without a paper list every PDF's citation is read; with a local model the calls cost nothing.

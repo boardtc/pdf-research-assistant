@@ -16,7 +16,7 @@ from lmi.cost_tracker import GLOBAL_COST_TRACKER, enable_cost_tracking
 from paperqa.agents.search import get_directory_index
 from paperqa.docs import Docs
 from paperqa.settings import Settings
-from tantivy import Document
+from tantivy import Document, Query
 from tenacity import stop_after_attempt
 
 from pdf_research_assistant import (
@@ -34,6 +34,7 @@ from pdf_research_assistant.bootstrap import (
     LIBRARY,
     PAPER_DIR,
     build_settings,
+    files_without_text,
     get_allowed_paths,
     get_failed_files,
     get_files_in_scope,
@@ -307,10 +308,27 @@ def commit_landed(meta_before: str | None, meta_after: str | None) -> bool:
     return meta_before is not None and meta_after is not None and meta_before != meta_after
 
 
+def entries_to_keep(entries: list[dict], listed: dict[str, str], filehash) -> list[dict]:
+    """Return the search entries of the PDFs the index lists, one for each, leaving out those that failed.
+
+    entries are PaperQA's fields for each PDF, listed is its file list, and filehash works out the hash that the list
+    gives for a PDF's text. When a PDF has several entries, the one with the listed text is kept.
+    """
+    kept = {}
+    for entry in entries:
+        file_location = entry["file_location"]
+        listed_hash = listed.get(file_location, FAILED_DOCUMENT_ADD_ID)
+        if listed_hash == FAILED_DOCUMENT_ADD_ID:
+            continue
+        if file_location not in kept or filehash(entry["body"]) == listed_hash:
+            kept[file_location] = entry
+    return list(kept.values())
+
+
 def lock_capped_index(search_index_class):
     """Return PaperQA's index class, changed so that a rebuild cannot wait hours for the writer lock, so that a
-    write that fails with "Access is denied" is tried again, and so that PDFs that disappeared since the rebuild
-    last checked the folder are not removed (see check_before_removing).
+    write that fails with "Access is denied" is tried again, so that PDFs that disappeared since the rebuild
+    last checked the folder are not removed (see check_before_removing), and so that removing a PDF works (#231).
 
     PaperQA tries for the index folder's writer lock up to 1000 times, waiting up to a minute between tries.
     On Windows a write that fails with "Access is denied" leaves its writer holding that lock, so the next
@@ -321,9 +339,12 @@ def lock_capped_index(search_index_class):
     already counts them as indexed. So the class keeps those changes in `unsaved`, and after a failed write lets
     go of the writer, gives them to a new one, and tries the write again, WRITE_ATTEMPTS times in all. A commit
     can also fail after it was written, so they are given again only when meta.json has not changed.
+
+    PaperQA's own removal deletes a PDF's stored text even when another PDF has the same text and so the same file,
+    and leaves the PDF's search entry, because it looks for the whole path as one word in a field that is split into
+    words. remove_from_index here keeps a text that is still used, and drop_leftover_entries clears the entries.
     """
     save_index = search_index_class.save_index.retry_with(stop=stop_after_attempt(LOCK_ATTEMPTS))
-    delete_document = search_index_class.delete_document.retry_with(stop=stop_after_attempt(LOCK_ATTEMPTS))
 
     class LockCappedSearchIndex(search_index_class):
         opened = []
@@ -331,8 +352,17 @@ def lock_capped_index(search_index_class):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.opened.append(self)
-            # ("add", PaperQA's fields for a PDF) or ("delete", file location), in order, since the last save.
+            # ("clear", None) for every entry, or ("add", PaperQA's fields for a PDF), in order, since the last save.
             self.unsaved = []
+            self.file_list = None
+
+        @property
+        async def index_files(self) -> dict[str, str]:
+            """Return PaperQA's file list, read from disk once. PaperQA reads an empty one again each time, which
+            brings the last PDF removed back, and fails while the list is being saved."""
+            if self.file_list is None:
+                self.file_list = await super().index_files
+            return self.file_list
 
         async def read_meta(self) -> str | None:
             """Return the text of the index's meta.json, or None when there is none yet or it cannot be read."""
@@ -348,12 +378,17 @@ def lock_capped_index(search_index_class):
             await asyncio.sleep(WRITE_RETRY_PAUSE_SECONDS * attempt)
             if commit_landed(meta_before, await self.read_meta()):
                 self.unsaved.clear()
+            await self.write_unsaved()
+
+        async def write_unsaved(self) -> None:
+            """Give the writer every change since the last save."""
             async with self.writer() as writer:
                 for kind, item in self.unsaved:
                     if kind == "add":
                         writer.add_document(Document.from_dict(item))
                     else:
-                        writer.delete_documents("file_location", item)
+                        # Not delete_all_documents, which misses what this writer was given and has not written.
+                        writer.delete_documents_by_query(Query.all_query())
 
         async def try_write(self, write) -> None:
             """Run a write to the index, and try it again with a new writer when tantivy cannot write a file."""
@@ -383,13 +418,42 @@ def lock_capped_index(search_index_class):
             self.unsaved.clear()
 
         async def remove_from_index(self, file_location):
-            check_before_removing(await self.index_files)
-            await super().remove_from_index(file_location)
+            """Take a PDF off the file list, then delete its stored text unless another listed PDF has the same.
 
-        async def delete_document(self, file_location):
-            # PaperQA's removal saves the index straight away, through save_index above.
-            self.unsaved.append(("delete", file_location))
-            await delete_document(self, file_location)
+            The list is saved first, so a question asked meanwhile never finds a listed PDF without its text. The
+            search entry stays until drop_leftover_entries, which questions pass over as the PDF is not listed.
+            """
+            index_files = await self.index_files
+            check_before_removing(index_files)
+            filehash = index_files.pop(file_location, None)
+            if filehash is None:
+                return
+            await self.save_index()
+            if filehash not in index_files.values():
+                text = await self.docs_index_directory / f"{filehash}.{self.storage.extension()}"
+                await text.unlink(missing_ok=True)
+
+        async def drop_leftover_entries(self) -> None:
+            """Clear the search entries of PDFs the index no longer lists, and any extra ones of those it does.
+
+            An entry cannot be deleted by its path alone: the words of a.pdf are also in copy/a.pdf. So when there is
+            anything to clear, the entries to keep are written again in place of them all, in one commit. Nothing is
+            read from the PDFs or embedded again, as each entry holds all of its fields.
+            """
+            searcher = await self.searcher
+            if not searcher.num_docs:
+                return
+            hits = searcher.search(Query.all_query(), searcher.num_docs).hits
+            entries = [
+                {field: values[0] for field, values in searcher.doc(address).to_dict().items()}
+                for _score, address in hits
+            ]
+            kept = entries_to_keep(entries, await self.index_files, self.filehash)
+            if len(kept) == len(entries):
+                return
+            self.unsaved = [("clear", None)] + [("add", entry) for entry in kept]
+            await self.try_write(self.write_unsaved)
+            await self.save_index()
 
     return LockCappedSearchIndex
 
@@ -404,13 +468,32 @@ def summarize_exception_messages(error: BaseException) -> list[str]:
     return [str(error)]
 
 
+async def clear_leftover_entries(search_index_class, index_dir: Path) -> None:
+    """Clear the search entries of PDFs an index no longer lists, if there is an index (see drop_leftover_entries).
+
+    The entries only crowd out other results, so a failure is reported and does not end the rebuild.
+    """
+    if not (index_dir / "index" / "meta.json").exists():
+        return
+    index = search_index_class(index_name=index_dir.name, index_directory=index_dir.parent)
+    try:
+        await index.drop_leftover_entries()
+    except Exception as error:
+        print(f"Could not clear the search entries of removed PDFs; the next rebuild tries again: {error}")
+    finally:
+        release_writer(index)
+
+
 def get_active_index_dir() -> Path:
     """Return the folder of the index PaperQA uses with the current settings."""
     return Path(settings.agent.index.index_directory) / index_folders.active_name(settings)
 
 
-def clear_failed_documents_from_active_index(index_dir: Path) -> int:
-    """Remove stale failed-document markers so rebuilds can retry those PDFs."""
+def drop_from_file_list(index_dir: Path, choose) -> int:
+    """Take PDFs off an index's file list, so the rebuild indexes them again, and return how many there were.
+
+    choose is given the file list and returns the PDFs to take off it. A list that cannot be read is left alone.
+    """
     file_index = index_dir / "files.zip"
     if not file_index.exists():
         return 0
@@ -419,15 +502,30 @@ def clear_failed_documents_from_active_index(index_dir: Path) -> int:
     except Exception:
         return 0
 
-    remaining_index_files = {
-        file_location: status
-        for file_location, status in index_files.items()
-        if status != FAILED_DOCUMENT_ADD_ID
-    }
-    removed_count = len(index_files) - len(remaining_index_files)
-    if removed_count:
-        file_index.write_bytes(zlib.compress(pickle.dumps(remaining_index_files)))
-    return removed_count
+    dropped = choose(index_files)
+    if dropped:
+        remaining = {file: status for file, status in index_files.items() if file not in dropped}
+        file_index.write_bytes(zlib.compress(pickle.dumps(remaining)))
+    return len(dropped)
+
+
+def clear_failed_documents_from_active_index(index_dir: Path) -> int:
+    """Remove stale failed-document markers so rebuilds can retry those PDFs."""
+    return drop_from_file_list(
+        index_dir, lambda files: {file for file, status in files.items() if status == FAILED_DOCUMENT_ADD_ID}
+    )
+
+
+def clear_documents_without_text(index_dir: Path) -> int:
+    """Take the PDFs whose stored text is missing off the file list, as PaperQA skips every PDF listed (#231)."""
+    return drop_from_file_list(index_dir, lambda files: files_without_text(index_dir, files))
+
+
+def describe_lost_text(count: int) -> str:
+    """Say how many listed PDFs had no stored text. They count as not indexed, so they are in the estimate."""
+    if count == 1:
+        return "1 PDF in the index had lost its stored text and is indexed again if it is still in scope."
+    return f"{count} PDFs in the index had lost their stored text and are indexed again if they are still in scope."
 
 
 def print_missing_listed(missing: list[str]) -> None:
@@ -480,6 +578,9 @@ async def async_main(files_in_scope: set[str] | None = None, files_to_index: lis
     cleared_failed_documents = clear_failed_documents_from_active_index(active_index_dir)
     if cleared_failed_documents:
         print(f"Retrying {cleared_failed_documents} previously failed PDFs in the active index.")
+    lost_text = clear_documents_without_text(active_index_dir)
+    if lost_text:
+        print(describe_lost_text(lost_text))
     rebuild_error = None
     stop_state["skipped"] = 0
     run_state.update(new_run_state())
@@ -490,8 +591,11 @@ async def async_main(files_in_scope: set[str] | None = None, files_to_index: lis
     paperqa_search = importlib.import_module("paperqa.agents.search")
     original_process_file = paperqa_search.process_file
     original_search_index = paperqa_search.SearchIndex
+    capped_search_index = lock_capped_index(original_search_index)
+    # Before the build too, so a PDF indexed again does not end up with its old entry beside the new one.
+    await clear_leftover_entries(capped_search_index, active_index_dir)
     paperqa_search.process_file = stop_between_pdfs(original_process_file)
-    paperqa_search.SearchIndex = capped_search_index = lock_capped_index(original_search_index)
+    paperqa_search.SearchIndex = capped_search_index
     original_aadd = Docs.aadd
     Docs.aadd = mark_started(original_aadd)
     index_settings = settings.agent.index
@@ -515,6 +619,7 @@ async def async_main(files_in_scope: set[str] | None = None, files_to_index: lis
             release_writer(search_index)
     if stopped_before_building():
         return
+    await clear_leftover_entries(capped_search_index, active_index_dir)
     if stop_state["skipped"]:
         print(
             f"Stopped at your request: {stop_state['skipped']} PDFs were not started. "

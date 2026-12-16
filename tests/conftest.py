@@ -33,6 +33,17 @@ import pytest
 from stuck_test_guard import pytest_configure, pytest_runtest_protocol  # noqa: E402,F401
 
 
+@pytest.fixture(autouse=True)
+def no_pytest_arguments():
+    """Keep pytest's own command line away from the commands under test, which stop at arguments they don't know (#232).
+
+    A test that needs arguments sets its own.
+    """
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(sys, "argv", ["pytest"])
+        yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def no_saved_local_llm_settings(tmp_path_factory):
     """Keep a developer's own local_llm.json out of the tests, which assume the hosted model by default."""

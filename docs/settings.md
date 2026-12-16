@@ -253,7 +253,7 @@ Open **Which PDFs are searched** in the sidebar to choose the scope of the index
 
 When it indexes a PDF, PaperQA takes the PDF's citation from its row in the paper list, word for word, and names the document after it the way it names one after a citation it reads (`Bretag (2020) ...` becomes `Bretag2020`). A PDF whose row has no citation, or that has no row, has its citation read from its first pages by the answer model instead. A PDF already in the index keeps the citation it was indexed with, so changing a citation in the paper list only affects PDFs indexed afterwards.
 
-A row whose PDF isn't in the PDF folder, because it was moved, renamed or deleted, is left out of the page's counts and doesn't make the index out of date. The page says how many such rows there are and lists them. Paths are given from the PDF folder and must match exactly, capitals included. If none of the listed PDFs is in the folder, the page offers no rebuild, because it would index nothing and remove every PDF the index holds. `pdf-research-rebuild` prints a `NOT IN FOLDER:` line for each such row, but doesn't stop.
+A row whose PDF isn't in the PDF folder, because it was moved, renamed or deleted, is left out of the page's counts and doesn't make the index out of date. The page says how many such rows there are and lists them. Paths are given from the PDF folder and must match exactly, capitals included. If none of the listed PDFs is in the folder, the page offers no rebuild, because it would index nothing and remove every PDF the index holds. `pdf-research-rebuild` prints a `NOT IN FOLDER:` line for each such row and indexes the others. If none of the listed PDFs is in the folder, it stops and leaves the index as it is (see [When there are no PDFs to index](#when-there-are-no-pdfs-to-index)).
 
 ### Search subfolders
 
@@ -325,7 +325,7 @@ Under the title, the page names the active index and the paper list in use. Pape
 
 ### Rebuild the index
 
-From the app, click **Rebuild the index**. The button appears at the top of the page whenever the index is out of date: it is empty, which includes having just saved new index settings, it is missing PDFs from the paper list, the PDF folder has PDFs it does not list yet, or some PDFs failed to index. It is always under **Library and index settings** in the sidebar as well, for when you have changed a PDF that is already indexed. Neither button is shown while the PDF folder can't be found (see [When the PDF folder is missing](#when-the-pdf-folder-is-missing)), or while it has none of the PDFs in the [paper list](#paper-list).
+From the app, click **Rebuild the index**. The button appears at the top of the page whenever the index is out of date: it is empty, which includes having just saved new index settings, it is missing PDFs from the paper list, the PDF folder has PDFs it does not list yet, or some PDFs failed to index. It is always under **Library and index settings** in the sidebar as well, for when you have changed a PDF that is already indexed. Neither button is shown while the PDF folder can't be found (see [When the PDF folder is missing](#when-the-pdf-folder-is-missing)), or while it has [no PDFs to index](#when-there-are-no-pdfs-to-index).
 
 Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index fails straight away, at no cost.
 
@@ -345,6 +345,10 @@ On Windows, writing the search index now and then fails with `Access is denied` 
 #### When the PDF folder is missing
 
 If the library's PDF folder doesn't exist or can't be reached, such as one on an unplugged drive or a synced folder that is offline, the page names the folder and offers no rebuild. `pdf-research-rebuild` prints the same message before the estimate and exits with code 5. Nothing is indexed and nothing is removed, so an index you already have stays as it is, and questions can still search it. Reconnect the drive or correct the folder, then reload the page.
+
+#### When there are no PDFs to index
+
+If the PDF folder is there but has none of the PDFs in the [paper list](#paper-list), or has no PDFs at all when no paper list is in use, such as a synced folder that hasn't loaded yet, the page says so and offers no rebuild. `pdf-research-rebuild` says so before the estimate and exits with code 6. Nothing is indexed and nothing is removed, because PaperQA would otherwise remove every PDF the index holds. Put the PDFs back, or correct the paper list or the folder, then reload the page. With **Search subfolders** off, only PDFs directly in the PDF folder count.
 
 #### The rebuild estimate
 

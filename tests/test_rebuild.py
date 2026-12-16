@@ -52,7 +52,8 @@ def rebuild_index_module():
     bootstrap_module.get_failed_files = mock.Mock(return_value=[])
     bootstrap_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
     bootstrap_module.get_files_to_index = mock.Mock(return_value=[])
-    bootstrap_module.get_files_in_scope = mock.Mock(return_value=set())
+    bootstrap_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
+    bootstrap_module.saved_scope = mock.Mock(return_value=("manifest", True))
     bootstrap_module.get_missing_listed_files = mock.Mock(return_value=[])
     bootstrap_module.load_allowed_manifest_paths = mock.Mock(return_value=set())
     bootstrap_module.PAPER_DIR = Path("papers")
@@ -1864,3 +1865,77 @@ def test_main_builds_nothing_when_the_pdf_folder_goes_missing_during_the_estimat
     assert exit_code == 5
     assert str(fake.course_b.paper_dir) in printed[1]
     fake.asyncio_run.assert_not_called()
+
+
+# A PDF folder that is there but holds no PDF a rebuild would index (#212). PaperQA would remove every PDF from an
+# index it already has.
+
+
+def _printed_before_stopping(fake, argv=()):
+    exit_code, printed = _rebuild(fake, list(argv))
+    assert exit_code == fake.module.rebuild_client.NO_PDFS_EXIT_CODE == 6
+    assert printed[-1] == fake.module.NOTHING_CHANGED_NOTE
+    fake.asyncio_run.assert_not_called()
+    return printed
+
+
+def test_main_stops_before_the_estimate_when_no_listed_pdf_is_in_the_folder(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    fake.module.get_files_in_scope = mock.Mock(return_value=set())
+    fake.module.get_missing_listed_files = mock.Mock(return_value=["paper_a.pdf", "paper_b.pdf"])
+
+    printed = _printed_before_stopping(fake)
+
+    assert printed[:3] == ["Library: papers", "NOT IN FOLDER: paper_a.pdf", "NOT IN FOLDER: paper_b.pdf"]
+    # The message comes after the rows, so a long list doesn't push it out of the end of the log the page shows.
+    assert printed[3].startswith("None of the 2 PDFs in the paper list is in the PDF folder “papers”")
+    assert len(printed) == 5
+    fake.module.get_files_in_scope.assert_called_once_with(Path("papers"))
+    fake.module.print_estimate.assert_not_called()
+
+
+def test_main_stops_before_the_estimate_when_there_is_no_paper_list_and_the_folder_has_no_pdfs(
+    rebuild_with_libraries,
+):
+    fake = rebuild_with_libraries
+    fake.module.get_files_in_scope = mock.Mock(return_value=set())
+    fake.module.get_allowed_paths = mock.Mock(return_value=set())
+    fake.module.saved_scope = mock.Mock(return_value=("manifest", False))
+
+    printed = _printed_before_stopping(fake)
+
+    assert len(printed) == 3
+    assert printed[1].startswith("There are no PDFs in the PDF folder “papers”")
+    assert "Search subfolders" in printed[1]
+    fake.module.print_estimate.assert_not_called()
+
+
+def test_main_looks_for_pdfs_in_the_folder_of_the_library_it_was_given(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    fake.module.get_allowed_paths = mock.Mock(return_value=set())
+    fake.module.get_files_in_scope = mock.Mock(return_value=set())
+
+    printed = _printed_before_stopping(fake, ["--library", "Course B"])
+
+    fake.module.get_files_in_scope.assert_called_once_with(fake.course_b.paper_dir)
+    assert str(fake.course_b.paper_dir) in printed[1]
+
+
+def test_main_builds_nothing_when_the_pdfs_go_missing_during_the_estimate(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    fake.module.get_files_in_scope = mock.Mock(side_effect=[{"paper_a.pdf"}, set()])
+    fake.module.get_missing_listed_files = mock.Mock(return_value=["paper_a.pdf", "paper_b.pdf"])
+
+    _printed_before_stopping(fake)
+
+    fake.module.print_estimate.assert_called_once_with()
+
+
+def test_main_rebuilds_when_only_some_listed_pdfs_are_missing(rebuild_with_libraries):
+    fake = rebuild_with_libraries
+    fake.module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf"})
+
+    exit_code, _printed = _rebuild(fake, [])
+
+    assert exit_code == 0
+    fake.asyncio_run.assert_called_once()

@@ -32,6 +32,8 @@ STOPPED_EXIT_CODE = 3
 FAILED_EXIT_CODE = 4
 # The PDF folder was missing, so nothing was built (#188). 1 is a crash and 2 an unknown library.
 NO_FOLDER_EXIT_CODE = 5
+# The PDF folder was there but held no PDF to index, so nothing was built (#212).
+NO_PDFS_EXIT_CODE = 6
 # The rebuild writes what it really cost to this file, by kind of call; rebuild.py reads the same names.
 COST_NAME = "rebuild.cost.json"
 COST_ENV = "PDF_RESEARCH_COST_FILE"
@@ -49,6 +51,11 @@ PRICE_LIST_NOTE = (
 )
 # PaperQA's marker in files.zip for a PDF it could not index (bootstrap.py repeats it for the app).
 FAILED_DOCUMENT_ADD_ID = "ERROR"
+
+MISSING_LISTED_FIX = (
+    "Put the PDFs back, or correct their paths in the paper list. A path is given from the PDF folder and must "
+    "match exactly, capitals included."
+)
 
 _state: dict = {"run": None, "result": None}
 _start_lock = threading.Lock()
@@ -72,6 +79,33 @@ def describe_missing_folder(paper_dir: Path) -> str | None:
     return (
         f"The PDF folder “{paper_dir}” doesn't exist or can't be reached, so the index can't be rebuilt. "
         "Reconnect the drive or synced folder it is on, or correct the library's PDF folder."
+    )
+
+
+def describe_none_listed(listed_count: int) -> str:
+    """Return the start of a sentence saying that no PDF in the paper list is somewhere."""
+    if listed_count == 1:
+        return "The only PDF in the paper list is not"
+    return f"None of the {listed_count} PDFs in the paper list is"
+
+
+def describe_no_pdfs(paper_dir: Path, listed_count: int, recurse: bool) -> str:
+    """Return the message for a PDF folder that is there but holds no PDF a rebuild would index (#212).
+
+    A rebuild must not start then either, as PaperQA would remove every PDF an index already holds. listed_count is
+    how many PDFs the paper list names, 0 when none is in use, and recurse whether subfolders are searched.
+    """
+    if listed_count:
+        return (
+            f"{describe_none_listed(listed_count)} in the PDF folder “{paper_dir}”, so the index can't be rebuilt. "
+            f"{MISSING_LISTED_FIX}"
+        )
+    subfolders = " or its subfolders" if recurse else ""
+    turn_on = "" if recurse else " If they are in subfolders, turn on Search subfolders."
+    return (
+        f"There are no PDFs in the PDF folder “{paper_dir}”{subfolders}, so the index can't be rebuilt. "
+        "Put PDFs in it, wait for a synced folder to finish loading, or correct the library's PDF folder."
+        f"{turn_on}"
     )
 
 
@@ -325,6 +359,7 @@ def collect_result() -> dict | None:
         "ok": returncode == 0,
         "stopped": returncode == STOPPED_EXIT_CODE,
         "folder_missing": returncode == NO_FOLDER_EXIT_CODE,
+        "no_pdfs": returncode == NO_PDFS_EXIT_CODE,
         "log_path": str(run["log_path"]),
         "lines": read_log_tail(run["log_path"]),
         "index_dir": run["index_dir"],

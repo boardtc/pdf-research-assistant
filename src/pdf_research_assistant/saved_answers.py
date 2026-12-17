@@ -36,8 +36,8 @@ PICTURES_FOLDER = "pictures"
 # A kept picture's name: the SHA-256 of its bytes.
 PICTURE_NAME = re.compile(r"[0-9a-f]{64}")
 MAX_RESULTS = 10
-# How often to try a save that fails, and how long to pause before the second try; the pause doubles after
-# each try, so five tries pause three seconds in all. Failures on Windows tend to come a few in a row.
+# How often to try a save or delete that fails, and how long to pause before the second try; the pause doubles
+# after each try, so five tries pause three seconds in all. Failures on Windows tend to come a few in a row.
 SAVE_ATTEMPTS = 5
 RETRY_PAUSE_SECONDS = 0.2
 # How often PaperQA tries for the writer lock when another writer holds it. Its own default of 1000 tries,
@@ -205,19 +205,29 @@ def save_answer(index_directory, response, record: dict) -> str | None:
     return None
 
 
+async def location_query(index, file_location: str):
+    """Return a search for one answer by its id, as a phrase: the index splits an id into words."""
+    words = index.CLEAN_QUERY_REGEX.sub("", file_location)
+    return (await index.index).parse_query(f'"{words}"', ["file_location"])
+
+
 async def delete_from_search(index, file_location: str) -> None:
     """Take one answer out of the index's search and count, as PaperQA's `delete_document` means to.
 
     PaperQA's own deletes the whole file location as a single term, but the field is split into words when
     it is indexed, so an answer's id, words joined by hyphens, matches nothing: the answer stays counted,
     and is only hidden from searches once its stored file is gone. A phrase of the id's words matches it.
+
+    A delete that failed part way can leave files marking answers as deleted. Every later delete would give its
+    files the same names and fail on them, so leftover files are cleared first (#239).
     """
     from paperqa.agents.search import AsyncRetryError
 
     try:
-        words = index.CLEAN_QUERY_REGEX.sub("", file_location)
-        query = (await index.index).parse_query(f'"{words}"', ["file_location"])
+        query = await location_query(index, file_location)
         async with index.writer() as writer:
+            # Deletes only files that the index's last commit does not use.
+            writer.garbage_collect_files()
             writer.delete_documents_by_query(query)
         await index.save_index()
     except ValueError as exc:
@@ -249,6 +259,40 @@ def limit_lock_waits(index) -> None:
     retry_save = getattr(SearchIndex.save_index, "retry_with", None)
     if retry_save is not None:
         index.save_index = functools.partial(retry_save(stop=stop_after_attempt(LOCK_ATTEMPTS)), index)
+
+
+async def out_of_search(index_directory, file_location: str) -> bool:
+    """Return whether the index as last committed no longer holds this answer; False if it cannot be read."""
+    try:
+        index = open_index(index_directory)
+        query = await location_query(index, file_location)
+        return not (await index.searcher).search(query, 1).hits
+    except Exception:
+        return False
+
+
+async def delete_with_retries(index_directory, index, file_location: str) -> None:
+    """Take one answer out of the search, trying a failed delete again as `add_answer` does a failed save.
+
+    A delete can fail after it was committed; the answer is then gone, so that counts as deleted. A lock another
+    writer holds is not waited for again, since `limit_lock_waits` has already tried for it.
+    """
+    from paperqa.agents.search import AsyncRetryError
+
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        try:
+            await index.delete_document(file_location)
+            return
+        except AsyncRetryError:
+            release_writer(index)
+            raise
+        except Exception:
+            release_writer(index)
+            if await out_of_search(index_directory, file_location):
+                return
+            if attempt == SAVE_ATTEMPTS:
+                raise
+        await asyncio.sleep(RETRY_PAUSE_SECONDS * 2 ** (attempt - 1))
 
 
 def sharing_locations(index_files: dict, answer_id: str) -> list[str]:
@@ -388,12 +432,8 @@ async def remove_answer(index_directory, answer_id: str) -> list[str]:
         pictures = await read_pictures(index, answer_id)
     except Exception:
         pictures = set()
-    try:
-        for location in locations:
-            await index.delete_document(location)
-    except Exception:
-        release_writer(index)
-        raise
+    for location in locations:
+        await delete_with_retries(index_directory, index, location)
     return await tidy_up(index_directory, index, locations, remaining, pictures)
 
 

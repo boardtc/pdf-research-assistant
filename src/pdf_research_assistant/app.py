@@ -117,6 +117,11 @@ SCOPE_NOTHING_LEFT_NOTE = (
 )
 # Finishes the message about a missing PDF folder (rebuild_client.describe_missing_folder).
 SCOPE_FOLDER_MISSING_RESULT = "the scope was not saved: what it would do to the index can't be worked out"
+SCOPE_FOLDER_EMPTY_NOTE = (
+    "There are no PDFs in the PDF folder “{folder}” or its subfolders, so the scope was not saved: what it would do to "
+    "the index can't be worked out. Put the PDFs back, wait for a synced folder to finish loading, or correct the "
+    "library's PDF folder."
+)
 REBUILD_LABEL = "Rebuild the index"
 REBUILD_HELP = (
     "Indexes your PDFs with the library and index settings saved here. PDFs already in the index are left "
@@ -2166,7 +2171,8 @@ def plan_scope_change(changed: dict, active_index_dir: Path) -> dict:
     """Work out what saving these scope choices would do to the index in use.
 
     Returns "preview" (scope_change.preview_change), "indexed" (how many PDFs the index lists) and "error",
-    which is set instead when the choices would leave nothing to search, or the PDF folder is missing.
+    which is set instead when the choices would leave nothing to search, or the PDF folder is missing or has no
+    PDFs while the index does.
     """
     # Without the folder no PDF is in scope before or after, so the change would seem to remove nothing (#251).
     missing_folder = rebuild_client.describe_missing_folder(bootstrap.PAPER_DIR, SCOPE_FOLDER_MISSING_RESULT)
@@ -2185,6 +2191,10 @@ def plan_scope_change(changed: dict, active_index_dir: Path) -> dict:
         return scope_change.pdfs_in_scope(bootstrap.PAPER_DIR, allowed, recurse)
 
     indexed = bootstrap.get_index_entries(active_index_dir)
+    # A folder with no PDFs at all hides what would be removed just as a missing one does (#255).
+    if indexed and not scope_change.list_pdfs(bootstrap.PAPER_DIR, recurse=True):
+        empty_folder = SCOPE_FOLDER_EMPTY_NOTE.format(folder=bootstrap.PAPER_DIR)
+        return {"preview": None, "indexed": len(indexed), "error": empty_folder}
     preview = scope_change.preview_change(in_scope(now_scope, now_recurse), in_scope(new_scope, new_recurse), indexed)
     return {"preview": preview, "indexed": len(indexed), "error": None}
 

@@ -49,7 +49,9 @@ def test_answer_settings_are_every_saved_instant_setting_except_speed_limits():
 
 def test_index_settings_are_every_saved_index_setting():
     assert list(research_presets.INDEX_KEYS) == [
-        setting.key for setting in settings_groups.REINDEX_SETTINGS if setting.write is not None
+        setting.key
+        for setting in settings_groups.REINDEX_SETTINGS + settings_groups.PICTURE_SETTINGS
+        if setting.write is not None
     ]
 
 
@@ -624,3 +626,108 @@ def test_an_imported_preset_can_be_picked_and_reaches_the_saved_choices(tmp_path
 
     assert saved_settings.load(settings_path) == ANSWER_PART | INDEX_PART
     assert local_llm.load_config(model_path) == OLLAMA
+
+
+# Local embedding and picture models.
+
+EMBEDDER = {"provider": "ollama", "address": "http://localhost:11434", "model": "qwen3-embedding:0.6b"}
+PICTURES = {"provider": "openai_compatible", "address": "http://localhost:1234/v1", "model": "qwen-vl"}
+ALL_LOCAL = {"embedding": EMBEDDER, "enrichment_llm": PICTURES, "chunk_chars": 3000}
+
+
+def export_and_import(preset, include_model_details):
+    text = research_presets.export_text({"Private": preset}, ["Private"], include_model_details)
+    imported, problems = research_presets.check_import(text.encode("utf-8"))
+    assert problems == []
+    return text, imported["Private"]
+
+
+def test_a_preset_keeps_and_restores_the_local_embedding_and_picture_models(tmp_path):
+    settings_path, model_path = tmp_path / "saved.json", tmp_path / "local_llm.json"
+    preset = research_presets.make_preset(ALL_LOCAL, OLLAMA | {"turn_off_thinking": True}, True, True)
+    research_presets.save_preset("Private", preset, tmp_path / "presets.json")
+    loaded = research_presets.load(tmp_path / "presets.json")["Private"]
+    assert loaded == preset
+
+    research_presets.pick_preset(loaded, settings_path, model_path)
+
+    assert saved_settings.load(settings_path) == ALL_LOCAL
+    assert local_llm.load_config(model_path) == OLLAMA | {"turn_off_thinking": True}
+    assert research_presets.matches(loaded, ALL_LOCAL, OLLAMA | {"turn_off_thinking": True})
+
+
+def test_export_leaves_out_local_embedding_and_picture_addresses_unless_asked():
+    preset = research_presets.make_preset(ALL_LOCAL, None, True, False)
+
+    text, imported = export_and_import(preset, include_model_details=False)
+    assert "localhost" not in text
+    assert "qwen" not in text
+    assert imported["index"] == {"embedding": "keep", "chunk_chars": 3000, "enrichment_llm": "keep"}
+    # Exporting changes nothing in the preset itself.
+    assert preset["index"]["embedding"] == EMBEDDER
+
+    _text, imported = export_and_import(preset, include_model_details=True)
+    assert imported == preset
+
+
+def test_export_keeps_openai_embedding_models_without_being_asked():
+    preset = research_presets.make_preset({"embedding": "text-embedding-3-large"}, None, True, False)
+
+    _text, imported = export_and_import(preset, include_model_details=False)
+
+    assert imported == preset
+    assert research_presets.has_model_details({"A": preset}, ["A"]) is False
+
+
+def test_has_model_details_counts_local_embedding_and_picture_models():
+    for key in ("embedding", "enrichment_llm"):
+        preset = research_presets.make_preset({key: ALL_LOCAL[key]}, None, True, False)
+        assert research_presets.has_model_details({"A": preset}, ["A"]) is True
+
+
+@pytest.mark.parametrize("in_use", [{}, {"embedding": "text-embedding-3-large"}, ALL_LOCAL | {"overlap": 100}])
+def test_a_preset_without_its_local_models_keeps_the_ones_in_use(in_use, tmp_path):
+    path = tmp_path / "saved.json"
+    saved_settings.replace_all(in_use, path)
+    preset = {"answer": {}, "index": {"embedding": "keep", "enrichment_llm": "keep", "chunk_chars": 3000}}
+
+    assert research_presets.changes_index(preset, in_use) is (in_use != {"chunk_chars": 3000})
+    research_presets.pick_preset(preset, path, tmp_path / "local_llm.json")
+
+    kept = {key: in_use[key] for key in ("embedding", "enrichment_llm") if key in in_use}
+    assert saved_settings.load(path) == kept | {"chunk_chars": 3000}
+    assert research_presets.matches(preset, saved_settings.load(path), None)
+    assert research_presets.changes_index(preset, saved_settings.load(path)) is False
+
+
+def test_only_the_local_models_can_be_kept_as_they_are():
+    imported, problems = research_presets.check_import(
+        json.dumps(
+            {
+                "format": research_presets.EXPORT_FORMAT,
+                "version": 1,
+                "presets": {"A": {"answer": {"evidence_k": "keep"}, "index": {"chunk_chars": "keep"}}},
+            }
+        ).encode("utf-8")
+    )
+
+    assert imported == {}
+    assert len(problems) == 2
+
+
+def test_changing_only_the_picture_model_does_not_need_the_pdfs_indexed_again():
+    preset = research_presets.make_preset(ALL_LOCAL, None, True, False)
+    openai_pictures = {key: value for key, value in ALL_LOCAL.items() if key != "enrichment_llm"}
+
+    assert research_presets.changes_index(preset, openai_pictures) is False
+    assert research_presets.matches(preset, openai_pictures, None) is False
+    assert research_presets.changes_index(preset, openai_pictures | {"embedding": "text-embedding-3-small"}) is True
+
+
+def test_describe_preset_names_the_local_models_and_says_which_stay_as_they_are():
+    lines = research_presets.describe_preset(research_presets.make_preset(ALL_LOCAL, None, True, False))
+    assert "**Embedding model:** `qwen3-embedding:0.6b (Ollama at http://localhost:11434)`" in lines
+    assert "**Picture model:** `qwen-vl (OpenAI-compatible server at http://localhost:1234/v1)`" in lines
+
+    lines = research_presets.describe_preset({"answer": {}, "index": {"embedding": "keep"}})
+    assert "Embedding model: not included, so it stays as it is." in lines

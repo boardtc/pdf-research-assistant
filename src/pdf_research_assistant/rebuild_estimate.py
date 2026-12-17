@@ -44,7 +44,7 @@ import tiktoken
 from paperqa.prompts import citation_prompt
 from paperqa.settings import MultimodalOptions
 
-from pdf_research_assistant import estimate, identical_pdfs, paper_list
+from pdf_research_assistant import estimate, identical_pdfs, local_llm, paper_list
 
 # How long the PDFs are read for before the estimate makes do with those read so far, and how long the page
 # waits at most when one PDF is slow to open, such as one a synced drive must fetch first. Tried against every
@@ -92,6 +92,7 @@ NOTHING_TO_INDEX_NOTE = (
     "No PDF needs indexing, so nothing is sent to the embedding model and the rebuild costs nothing"
 )
 LOCAL_NOTE = "no cost, as the model runs on your computer"
+LOCAL_TIME_NOTE = "time not estimated, as it depends on your computer"
 PICTURE_GUESS_NOTE = (
     f"This part is a guess: the pictures are counted from a typical page ({estimate.PICTURES_PER_PAGE} per page), "
     "not from these PDFs"
@@ -132,7 +133,7 @@ class RebuildEstimate:
     enrichment_model: str | None
     pictures: int
     enrichment_cost: float | None
-    # None when no PDF could be read.
+    # None when no PDF could be read, or when a local model does part of the work: the times were measured with OpenAI.
     seconds: float | None
     whole_page: bool = False
     local: bool = False
@@ -144,6 +145,11 @@ class RebuildEstimate:
     # usage the responses report after the rebuild (#172). The embedding tokens are embedding_tokens.
     citation_tokens: int = 0
     enrichment_tokens: int = 0
+    # Whether a local model embeds the passages, whether one describes the pictures, and whether any local model
+    # does part of this rebuild. `local` is the answer model, which reads the citations.
+    local_embedding: bool = False
+    local_pictures: bool = False
+    local_time: bool = False
     # The copies among all the PDFs in scope, indexed or not; None when they were not compared (#204).
     identical: identical_pdfs.IdenticalPdfs | None = None
 
@@ -151,6 +157,11 @@ class RebuildEstimate:
     def total_cost(self) -> float | None:
         parts = (self.embedding_cost, self.citation_cost, self.enrichment_cost)
         return None if None in parts else sum(parts)
+
+    @property
+    def paid(self) -> bool:
+        """Whether the rebuild can cost anything: OpenAI embeds the PDFs, or a cost is expected or not known."""
+        return not self.local_embedding or self.total_cost != 0
 
 
 def pages_to_read(pages: int, count: int = PAGES_READ_PER_PDF) -> list[int]:
@@ -528,6 +539,9 @@ def estimate_rebuild(
     """
     enrich = MultimodalOptions.from_value(settings.parsing.multimodal).should_parse_and_enrich_media[1]
     whole_page = enrich and settings.parsing.reader_config.get("full_page", False)
+    local_embedding = local_llm.is_local(settings.embedding_config)
+    local_pictures = enrich and local_llm.is_local(settings.parsing.enrichment_llm_config)
+    local_time = local_embedding or local_pictures or bool(local and citation_pdfs)
     empty = dict(
         pdfs=pdfs,
         read=len(readings),
@@ -539,12 +553,20 @@ def estimate_rebuild(
         enrichment_model=settings.parsing.enrichment_llm if enrich else None,
         whole_page=whole_page,
         local=local,
+        local_embedding=local_embedding,
+        local_pictures=local_pictures,
+        local_time=local_time,
     )
     if not pdfs:
         zero = dict(embedding_cost=0.0, citation_cost=0.0, enrichment_cost=0.0, seconds=0.0)
         return RebuildEstimate(**empty, **zero, pages=0, embedding_tokens=0, pictures=0)
     if not readings:
-        unknown = dict(embedding_cost=None, citation_cost=None, enrichment_cost=None, seconds=None)
+        unknown = dict(
+            embedding_cost=0.0 if local_embedding else None,
+            citation_cost=0.0 if local or not citation_pdfs else None,
+            enrichment_cost=0.0 if local_pictures or not enrich else None,
+            seconds=None,
+        )
         return RebuildEstimate(**empty, **unknown, pages=0, embedding_tokens=0, pictures=0)
 
     scale = pdfs / len(readings)
@@ -572,7 +594,7 @@ def estimate_rebuild(
     embedding_tokens = (
         sum(embedded_characters(settings, count) for count in pdf_characters) * scale * tokens_per_character
     )
-    price = embedding_price(settings.embedding)
+    price = 0.0 if local_embedding else embedding_price(settings.embedding)
     embedding_cost = None if price is None else round(embedding_tokens) * price
 
     # The citation is read from the first passage of the first three pages, so a short PDF is sent whole.
@@ -606,7 +628,11 @@ def estimate_rebuild(
     if enrich:
         pictures = pages * estimate.pictures_per_page(settings)
         input_tokens = enrichment_input_tokens(settings, characters / pages if pages else 0, pages / pdfs)
-        per_call = estimate.call_cost(settings.parsing.enrichment_llm, input_tokens, ENRICHMENT_OUTPUT_TOKENS)
+        per_call = (
+            0.0
+            if local_pictures
+            else estimate.call_cost(settings.parsing.enrichment_llm, input_tokens, ENRICHMENT_OUTPUT_TOKENS)
+        )
         enrichment_cost = None if per_call is None else pictures * per_call
         enrichment_tokens = pictures * (input_tokens + ENRICHMENT_OUTPUT_TOKENS)
         # PaperQA describes a PDF's pictures all at once.
@@ -623,7 +649,9 @@ def estimate_rebuild(
         pictures=round(pictures),
         enrichment_cost=enrichment_cost,
         # PaperQA indexes this many PDFs side by side.
-        seconds=seconds / max(settings.agent.index.concurrency, 1) + START_AND_FINISH_SECONDS,
+        seconds=None
+        if local_time
+        else seconds / max(settings.agent.index.concurrency, 1) + START_AND_FINISH_SECONDS,
     )
 
 
@@ -728,20 +756,21 @@ def describe(result: RebuildEstimate) -> list[str]:
     if not result.pdfs:
         return [NOTHING_TO_INDEX_NOTE]
     enrichment = (
-        f"Images and tables are on with enrichment, so the model `{result.enrichment_model}` is also paid to "
+        f"Images and tables are on with enrichment, so the model `{result.enrichment_model}` is also "
+        f"{'asked' if result.local_pictures else 'paid'} to "
         "describe every image and table"
     )
     if not result.read:
         lines = [
             f"Each PDF that is indexed is read, split into passages and sent to the embedding model "
-            f"`{result.embedding_model}`, which costs money. None of the {result.pdfs} PDFs could be read quickly "
-            "enough to estimate how much"
+            f"`{result.embedding_model}`{f': {LOCAL_NOTE}' if result.local_embedding else ', which costs money'}. "
+            f"None of the {result.pdfs} PDFs could be read quickly enough to estimate how much"
         ]
         return lines + [enrichment] if result.enrichment_model else lines
     lines = [
         f"{result.pdfs} PDFs will be indexed: about {result.pages:,} pages, sent to the embedding model "
         f"`{result.embedding_model}` as about {result.embedding_tokens:,} tokens. Embeddings: "
-        f"{describe_cost(result.embedding_cost)}"
+        f"{LOCAL_NOTE if result.local_embedding else describe_cost(result.embedding_cost)}"
     ]
     if result.citation_pdfs:
         one = result.citation_pdfs == 1
@@ -754,9 +783,10 @@ def describe(result: RebuildEstimate) -> list[str]:
     if result.enrichment_model:
         lines.append(
             f"{enrichment}: about {result.pictures:,} pictures, one call each: "
-            f"{describe_cost(result.enrichment_cost)}. "
+            f"{LOCAL_NOTE if result.local_pictures else describe_cost(result.enrichment_cost)}. "
             f"{WHOLE_PAGE_NOTE if result.whole_page else PICTURE_GUESS_NOTE}"
         )
-    lines.append(f"Rough total: {describe_cost(result.total_cost)}, {describe_time(result.seconds)}")
+    time_note = LOCAL_TIME_NOTE if result.local_time else describe_time(result.seconds)
+    lines.append(f"Rough total: {describe_cost(result.total_cost)}, {time_note}")
     lines.append(describe_sample(result.read, result.pdfs, result.kept))
     return lines

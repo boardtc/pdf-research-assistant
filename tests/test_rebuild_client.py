@@ -515,6 +515,25 @@ def test_the_comparison_gives_the_total_cost_and_says_the_billed_amount_is_not_k
     assert "worked out from LiteLLM's price list" in rebuild_client.PRICE_LIST_NOTE
 
 
+def test_nothing_was_billed_when_only_local_models_were_used():
+    free = {"pdfs": 2, "embeddings": _part(20_000, 0.0), "citations": _part(2_000, 0.0), "enrichment": _part(0, 0.0)}
+    comparison = _comparison(free, embeddings=_usage(6, 28_714), citations=_usage(2, 2_245, 173))
+
+    lines = rebuild_client.describe_comparison(rebuild_client.empty_costs(), comparison)
+
+    assert lines[5] == rebuild_client.NOTHING_BILLED_NOTE == "Billed: nothing, as only local models were used"
+
+
+@pytest.mark.parametrize("estimate", ["default", None])
+def test_the_billed_amount_is_not_known_when_openai_may_have_been_called(estimate):
+    # A citation read by a local model was reported, but an embedding call that OpenAI charges for may not have been.
+    comparison = _comparison(estimate, citations=_usage(1, 400, 50))
+
+    lines = rebuild_client.describe_comparison(rebuild_client.empty_costs(), comparison)
+
+    assert rebuild_client.BILLED_NOTE in lines
+
+
 def test_the_total_says_so_when_no_usage_was_reported_at_all():
     lines = rebuild_client.describe_comparison(rebuild_client.empty_costs(), _comparison())
 

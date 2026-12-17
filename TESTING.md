@@ -65,6 +65,8 @@ python -m pytest
 
 `tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a PDF in a subfolder takes its citation from the paper list and that pictures are drawn at the app's sharpness, checks that building a second library leaves the first library's index alone, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
 
+`tests\test_integration_local_models.py` rebuilds an index and asks a question with every model local and no OpenAI key. A stand-in model server on this computer answers, and the test refuses and writes down every other address the process looks up, so it fails if anything would go to OpenAI. A second test puts one OpenAI model back and checks that the request is seen.
+
 These tests are marked `integration` and run with the rest of the suite, including in the pre-push hook and CI. They take a minute or so, mostly loading PaperQA. For a quicker run, skip them:
 
 ```powershell
@@ -144,7 +146,9 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_estimate.py` | The next-question estimate, including its fit to timed real questions |
 | `tests/test_costs.py` | How a cost is shown in dollars |
 | `tests/test_research_presets.py` | Research presets, import and export |
-| `tests/test_local_llm.py` | Local LLM settings and the local request timeout |
+| `tests/test_local_llm.py` | Local models for answers, embeddings and pictures: their settings, connection checks, context length, thinking and request timeouts |
+| `tests/test_openai_use.py` | What the page says is sent to OpenAI for each mix of models |
+| `tests/test_integration_local_models.py` | A rebuild and a question with every model local and no key, sending nothing to OpenAI (integration) |
 | `tests/test_index_names.py` | Friendly index names |
 | `tests/test_libraries.py` | Libraries in `libraries.json`: the first library from `.env`, adding, removing and switching |
 | `tests/test_libraries_app.py` | Two libraries with hand-written index files in the real Streamlit page: switching, Add library, the rebuild estimate, answer search and a question after switching, and one library whose PDF folder moves (integration) |

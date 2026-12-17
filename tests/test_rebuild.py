@@ -46,6 +46,10 @@ def rebuild_index_module():
     settings_object.agent.index.name = None
     settings_object.get_index_name.return_value = "active-index"
     settings_object.parsing.multimodal = False
+    settings_object.embedding = "text-embedding-3-small"
+    settings_object.llm = settings_object.summary_llm = settings_object.agent.agent_llm = "gpt-4o-mini"
+    settings_object.embedding_config = settings_object.parsing.enrichment_llm_config = None
+    settings_object.llm_config = settings_object.summary_llm_config = settings_object.agent.agent_llm_config = None
 
     bootstrap_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
     bootstrap_module.FAILED_DOCUMENT_ADD_ID = "ERROR"
@@ -1304,7 +1308,11 @@ def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild
         mock.call(module.ESTIMATE_HEADING),
         mock.call("- line one"),
         mock.call("- line two"),
+        mock.call(SENT_TO_OPENAI),
     ]
+
+
+SENT_TO_OPENAI = "- Sent to OpenAI: the text of the PDFs being indexed"
 
 
 def _print_estimate_with(module, identical, stdout=None):
@@ -1327,7 +1335,8 @@ def test_print_estimate_lists_identical_pdfs_after_the_estimate(rebuild_index_mo
 
     printed = _print_estimate_with(rebuild_index_module, identical)
 
-    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one", *describe(identical, paper_list)]
+    heading = rebuild_index_module.ESTIMATE_HEADING
+    assert printed == [heading, "- line one", SENT_TO_OPENAI, *describe(identical, paper_list)]
     assert f"    Already in the index: {Path('sub/_old.pdf')}" in printed
 
 
@@ -1336,7 +1345,7 @@ def test_print_estimate_says_nothing_of_copies_when_there_are_none(rebuild_index
 
     printed = _print_estimate_with(rebuild_index_module, IdenticalPdfs())
 
-    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one"]
+    assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one", SENT_TO_OPENAI]
 
 
 def test_print_anyway_escapes_only_what_the_terminal_cannot_show(rebuild_index_module, monkeypatch):

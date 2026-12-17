@@ -415,6 +415,16 @@ def test_exhaustive_shows_the_plan_before_asking_to_confirm(query_papers_module)
     assert "Estimated cost: $0.01 to $0.03, typically $0.02" in outcome.output
 
 
+@pytest.mark.parametrize("local, prompt", [(False, "this paid search"), (True, "this search")])
+def test_exhaustive_calls_the_search_paid_only_when_openai_answers(query_papers_module, local, prompt):
+    with mock.patch.object(query_papers_module.exhaustive_client, "request_plan", return_value=_plan() | {"local": local}), \
+            mock.patch("builtins.input", return_value="no") as ask, \
+            mock.patch("builtins.print"):
+        query_papers_module.run_exhaustive_question("q")
+
+    ask.assert_called_once_with(f"\nType yes to run {prompt}: ")
+
+
 @pytest.mark.parametrize("answer", ["no", "", "y", "maybe"])
 def test_exhaustive_makes_no_run_unless_the_user_types_yes(query_papers_module, answer):
     outcome = _run_exhaustive_cli(query_papers_module, ["q", answer, "quit"])

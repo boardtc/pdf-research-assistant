@@ -63,7 +63,8 @@ The modules in `src/pdf_research_assistant/`:
 | `estimate.py` | The `Next question:` cost and time estimate |
 | `costs.py` | Shows a cost in dollars the same way in the app and the CLI |
 | `research_presets.py` | Research presets, and their import and export |
-| `local_llm.py` | The local LLM settings in `local_llm.json` |
+| `local_llm.py` | Local models: the answer model's details in `local_llm.json`, the connection checks, and the PaperQA settings and context length for each local model |
+| `openai_use.py` | Works out what the settings in use send to OpenAI, for the **Sent to OpenAI** line |
 | `index_names.py` | Friendly names for index folders |
 | `index_record.py` | Remembers the settings of the last built index, for the changed-settings warning |
 | `scope_change.py` | Works out which PDFs a change to the paper list or **Search subfolders** would add to or remove from the index, for the warning before the scope is saved |
@@ -79,7 +80,7 @@ By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the reposit
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | OpenAI API key for PaperQA2 queries | unset |
+| `OPENAI_API_KEY` | OpenAI API key for PaperQA2; not needed when [every model is local](settings.md#what-is-sent-to-openai) | unset |
 | `PAPER_DIR` | Common root folder containing your PDFs | required |
 | `INDEX_DIR` | Optional override for where the local PaperQA index is stored | `<repo-root>/index` |
 | `MANIFEST_PATH` | Optional CSV manifest of allowed PDFs | `<repo-root>/manifest.csv` |
@@ -106,8 +107,8 @@ These are created as you use the app. The ones in the project folder are ignored
 
 | File | Where | What it holds |
 | --- | --- | --- |
-| `saved_settings.json` | project folder | The answer settings, the library and index settings and the scope (paper list, subfolders) chosen in the sidebar |
-| `local_llm.json` | project folder | The local LLM setup |
+| `saved_settings.json` | project folder | The answer settings, the library and index settings, with the details of a local embedding or picture model, and the scope (paper list, subfolders) chosen in the sidebar |
+| `local_llm.json` | project folder | The local model that writes answers |
 | `research_presets.json` | project folder | Research presets |
 | `libraries.json` | project folder | The libraries (name, PDF folder, paper list, index folder) and the one in use; absent until a library is added, when the `.env` setup is the only library |
 | `exhaustive_runs/` | project folder | One folder per exhaustive search run |

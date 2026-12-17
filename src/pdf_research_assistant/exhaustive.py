@@ -33,7 +33,7 @@ from paperqa.core import llm_parse_json, map_fxn_summary
 from paperqa.types import ParsedMedia
 from PIL import Image
 
-from pdf_research_assistant import bootstrap, rate_profiles
+from pdf_research_assistant import bootstrap, local_llm, rate_profiles
 from pdf_research_assistant.estimate import (
     BASE64_CHARACTERS_PER_BYTE,
     CHARACTERS_PER_TOKEN,
@@ -351,6 +351,8 @@ def estimate_run(
         "input_tokens": input_tokens,
         "cost_usd": cost_usd,
         "estimated_minutes": estimated_minutes,
+        # The call speed above is OpenAI's, so the plan gives no time for a local model.
+        "local": local_llm.is_local(settings.summary_llm_config),
     }
 
 

@@ -1749,3 +1749,102 @@ def test_pdfs_that_could_not_be_read_have_no_citation_or_enrichment_tokens():
     result = rebuild_estimate.estimate_rebuild(_settings(), [], pdfs=3, citation_pdfs=3)
 
     assert (result.citation_tokens, result.enrichment_tokens) == (0, 0)
+
+
+# Local embedding and picture models.
+
+
+LOCAL_MODEL = {"provider": "ollama", "address": "http://localhost:11434", "model": "a-model"}
+
+
+def _local_settings(*keys, **changes):
+    from pdf_research_assistant import settings_groups
+
+    settings = _settings(**changes)
+    for key in keys:
+        settings_groups.get_setting(key).write(settings, LOCAL_MODEL)
+    return settings
+
+
+def test_a_local_embedding_model_costs_nothing_and_gives_no_time():
+    result = rebuild_estimate.estimate_rebuild(_local_settings("embedding"), [_reading()], pdfs=1, citation_pdfs=0)
+
+    assert result.local_embedding is True
+    assert result.embedding_cost == result.total_cost == 0.0
+    assert result.embedding_tokens > 0
+    assert result.seconds is None
+    assert result.local_time is True
+    lines = rebuild_estimate.describe(result)
+    assert lines[0].endswith(f"Embeddings: {rebuild_estimate.LOCAL_NOTE}")
+    assert "Rough total: nothing, time not estimated, as it depends on your computer" in lines
+
+
+def test_openai_models_still_give_a_time():
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading()], pdfs=1, citation_pdfs=1)
+
+    assert result.seconds > 0
+    assert result.local_time is False
+    assert result.local_embedding is result.local_pictures is False
+
+
+@pytest.mark.parametrize(("citation_pdfs", "local_time"), [(0, False), (1, True)])
+def test_a_local_answer_model_changes_the_time_only_when_it_reads_citations(citation_pdfs, local_time):
+    result = rebuild_estimate.estimate_rebuild(
+        _settings(), [_reading()], pdfs=1, citation_pdfs=citation_pdfs, local=True
+    )
+
+    assert result.local_time is local_time
+    assert (result.seconds is None) is local_time
+
+
+def test_a_local_picture_model_costs_nothing():
+    settings = _local_settings("enrichment_llm", media=True)
+
+    result = rebuild_estimate.estimate_rebuild(settings, [_reading()], pdfs=1, citation_pdfs=0)
+
+    assert result.local_pictures is True
+    assert result.enrichment_cost == 0.0
+    assert result.pictures > 0
+    assert result.seconds is None
+    [line] = [line for line in rebuild_estimate.describe(result) if "Images and tables" in line]
+    assert "the model `ollama/a-model` is also asked to describe every image and table" in line
+    assert rebuild_estimate.LOCAL_NOTE in line
+    assert "paid" not in line
+
+
+def test_a_local_picture_model_changes_nothing_while_pictures_are_not_described():
+    settings = _local_settings("enrichment_llm", media=False)
+
+    result = rebuild_estimate.estimate_rebuild(settings, [_reading()], pdfs=1, citation_pdfs=0)
+
+    assert result.local_pictures is False
+    assert result.seconds > 0
+
+
+def test_describe_does_not_say_local_embeddings_cost_money_when_no_pdf_could_be_read():
+    result = rebuild_estimate.estimate_rebuild(_local_settings("embedding"), [], pdfs=2, citation_pdfs=0)
+
+    [line] = rebuild_estimate.describe(result)
+    assert "costs money" not in line
+    assert rebuild_estimate.LOCAL_NOTE in line
+
+
+@pytest.mark.parametrize(
+    ("changes", "paid"),
+    [
+        ({}, True),
+        ({"embedding_cost": 0.0, "local_embedding": True}, False),
+        ({"embedding_cost": 0.0, "local_embedding": True, "enrichment_cost": None}, True),
+        ({"embedding_cost": 0.0, "local_embedding": True, "citation_cost": 0.01}, True),
+    ],
+)
+def test_paid_says_whether_a_rebuild_can_cost_anything(changes, paid):
+    assert _estimate(**changes).paid is paid
+
+
+def test_a_fully_local_rebuild_is_free_even_when_no_pdf_could_be_read():
+    unread = rebuild_estimate.estimate_rebuild(
+        _local_settings("embedding", "enrichment_llm", media=True), [], pdfs=2, citation_pdfs=2, local=True
+    )
+
+    assert unread.paid is False

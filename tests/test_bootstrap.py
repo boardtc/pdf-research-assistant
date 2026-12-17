@@ -19,6 +19,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _CaptureConfig:
+    # PaperQA's own defaults, for the settings build_settings leaves alone.
+    embedding_config = None
+    enrichment_llm_config = None
+
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
 
@@ -675,6 +679,29 @@ def test_build_settings_sends_all_three_model_roles_to_the_saved_local_llm(boots
     assert all(config["model_list"][0]["model_name"] == "ollama/llama3.2" for config in configs)
     # Each role gets its own copy, so changing one, as exhaustive mode does, leaves the others alone.
     assert len({id(config) for config in configs}) == 3
+
+
+def test_build_settings_points_the_embedding_and_picture_models_at_the_saved_local_servers(bootstrap_module):
+    local = {"provider": "ollama", "address": "http://localhost:11434", "model": "embedder"}
+    bootstrap_module.saved_settings.save_value("embedding", local)
+    bootstrap_module.saved_settings.save_value("enrichment_llm", local | {"model": "llava"})
+    bootstrap_module.saved_settings.save_value("chunk_chars", 20000)
+
+    settings = bootstrap_module.build_settings()
+
+    assert settings.embedding == "ollama/embedder"
+    assert settings.parsing.enrichment_llm == "ollama/llava"
+    # Fitted after the saved chunk size is on the settings, whatever order they are saved in.
+    assert settings.embedding_config["model_list"][0]["litellm_params"]["num_ctx"] >= 20000 / 3
+
+
+def test_build_settings_gives_an_ollama_answer_model_room_for_its_passages(bootstrap_module):
+    saved = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
+    with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=saved):
+        settings = bootstrap_module.build_settings()
+
+    for config in (settings.llm_config, settings.summary_llm_config, settings.agent.agent_llm_config):
+        assert config["model_list"][0]["litellm_params"]["num_ctx"] == 8192
 
 
 def test_build_settings_applies_the_default_rate_profile_to_each_model_role(bootstrap_module):

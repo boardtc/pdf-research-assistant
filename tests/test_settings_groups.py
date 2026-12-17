@@ -84,7 +84,10 @@ def test_every_setting_is_in_exactly_one_group():
     ]
     scope = [setting.key for setting in settings_groups.SCOPE_SETTINGS]
     assert scope == ["manifest_scope", "recurse_subdirectories"]
-    assert [setting.key for setting in settings_groups.SETTINGS] == instant + reindex + scope
+    pictures = [setting.key for setting in settings_groups.PICTURE_SETTINGS]
+    assert pictures == ["enrichment_llm"]
+    assert [setting.key for setting in settings_groups.SETTINGS] == instant + reindex + pictures + scope
+    assert all(not setting.needs_reindex for setting in settings_groups.PICTURE_SETTINGS)
     assert all(not setting.needs_reindex for setting in settings_groups.SCOPE_SETTINGS)
     assert all(not setting.needs_reindex for setting in settings_groups.INSTANT_SETTINGS)
     assert all(setting.needs_reindex for setting in settings_groups.REINDEX_SETTINGS)
@@ -273,6 +276,7 @@ def test_the_settings_that_can_be_saved_from_the_sidebar():
         "overlap",
         "full_page",
         "multimodal",
+        "enrichment_llm",
         "manifest_scope",
         "recurse_subdirectories",
     ]
@@ -630,7 +634,9 @@ def test_saving_an_index_setting_at_the_value_in_use_keeps_the_index_name(tmp_pa
 
 
 def test_current_choice_is_the_value_read_unless_the_setting_stores_it_another_way():
-    settings = SimpleNamespace(embedding="text-embedding-3-small", parsing=SimpleNamespace(multimodal=True))
+    settings = SimpleNamespace(
+        embedding="text-embedding-3-small", embedding_config=None, parsing=SimpleNamespace(multimodal=True)
+    )
 
     assert settings_groups.current_choice(settings_groups.get_setting("embedding"), settings) == "text-embedding-3-small"
     assert settings_groups.current_choice(settings_groups.get_setting("multimodal"), settings) == "on_with_enrichment"
@@ -849,3 +855,61 @@ def test_scope_settings_can_be_saved_and_say_the_index_changes_in_place(key):
 )
 def test_scope_values_are_checked_like_every_saved_setting(key, value, allowed):
     assert settings_groups.usable(key, value) is allowed
+
+
+# Local embedding and picture models.
+
+LOCAL_EMBEDDING = {"provider": "ollama", "address": "http://localhost:11434", "model": "qwen3-embedding:0.6b"}
+
+
+def test_a_local_embedding_model_goes_into_paperqa_s_own_settings_with_an_index_of_its_own(tmp_path):
+    settings = _real_settings(tmp_path)
+    setting = settings_groups.get_setting("embedding")
+    openai_index = settings.get_index_name()
+
+    setting.write(settings, setting.check(LOCAL_EMBEDDING))
+
+    assert setting.read(settings) == settings.embedding == "ollama/qwen3-embedding:0.6b"
+    assert settings.embedding_config["model_list"][0]["litellm_params"]["api_base"] == LOCAL_EMBEDDING["address"]
+    assert settings_groups.current_choice(setting, settings) == LOCAL_EMBEDDING
+    assert settings.get_index_name() != openai_index
+
+    # Switching back finds the index that was there before.
+    setting.write(settings, "text-embedding-3-small")
+    assert settings.embedding_config is None
+    assert settings.get_index_name() == openai_index
+
+
+def test_a_local_embedding_model_is_named_with_its_server():
+    check = settings_groups.get_setting("embedding").check
+
+    assert check.name_for(LOCAL_EMBEDDING) == "qwen3-embedding:0.6b (Ollama at http://localhost:11434)"
+    assert check.name_for("text-embedding-3-small") == "text-embedding-3-small"
+    assert check.name_for("other") is None
+
+
+@pytest.mark.parametrize("key", ["embedding", "enrichment_llm"])
+@pytest.mark.parametrize(
+    "value", [{"provider": "ollama"}, LOCAL_EMBEDDING | {"address": "nowhere"}, {}, "another-model", ["a"], None, 3]
+)
+def test_model_settings_reject_details_that_cannot_work(key, value):
+    assert settings_groups.usable(key, value) is False
+
+
+def test_model_settings_keep_only_the_details_the_app_knows():
+    assert settings_groups.get_setting("embedding").check(LOCAL_EMBEDDING | {"extra": 1}) == LOCAL_EMBEDDING
+
+
+def test_a_local_picture_model_goes_into_paperqa_s_own_settings_and_keeps_the_index(tmp_path):
+    settings = _real_settings(tmp_path)
+    setting = settings_groups.get_setting("enrichment_llm")
+    index, hosted = settings.get_index_name(), settings.parsing.enrichment_llm
+    chosen = LOCAL_EMBEDDING | {"model": "llava", "turn_off_thinking": True}
+    assert setting.read(settings) == settings_groups.current_choice(setting, settings) == hosted
+
+    setting.write(settings, setting.check(chosen))
+
+    assert setting.read(settings) == settings.parsing.enrichment_llm == "ollama/llava"
+    assert settings.get_enrichment_llm().get_router().model_list[0]["litellm_params"]["api_base"] == chosen["address"]
+    assert settings_groups.current_choice(setting, settings) == chosen
+    assert settings.get_index_name() == index

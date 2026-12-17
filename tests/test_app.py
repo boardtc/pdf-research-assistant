@@ -4002,6 +4002,35 @@ def test_local_llm_guide_suggests_fast_and_low_limits_for_small_models(pdf_resea
     assert "Low limits" in [profile.name for profile in module.rate_profiles.PROFILES]
 
 
+def test_local_llm_guide_says_fast_does_not_suit_every_small_model(pdf_research_assistant_module):
+    guide = pdf_research_assistant_module.LOCAL_LLM_GUIDE
+
+    assert "Some models do worse with Fast" in guide
+
+
+def test_local_llm_guide_suggests_settings_for_small_models_that_plan_their_searches(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    guide = module.LOCAL_LLM_GUIDE
+
+    assert "start with the **Balanced** quality preset, 5 **Passages gathered** and **Low limits**" in guide
+    # The names in the tip must match the options the sidebar offers.
+    assert "Balanced" in [preset.name for preset in module.quality_presets.PRESETS]
+
+
+def test_local_llm_guide_explains_models_that_think_and_the_time_limit(pdf_research_assistant_module):
+    guide = pdf_research_assistant_module.LOCAL_LLM_GUIDE
+
+    assert "think before every reply" in guide
+    assert "turn this off" in guide
+    assert "500 seconds" in guide
+
+
+def test_local_llm_guide_says_to_keep_pictures_off_for_text_only_models(pdf_research_assistant_module):
+    guide = pdf_research_assistant_module.LOCAL_LLM_GUIDE
+
+    assert "Keep **Images and tables** off" in guide
+
+
 def test_local_llm_panel_explains_each_input(pdf_research_assistant_module):
     module = pdf_research_assistant_module
 

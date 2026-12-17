@@ -315,8 +315,17 @@ Each request to a local model may take up to 10 minutes (OpenAI's are cut off af
 > **Note**
 > Only the model that reads passages and writes answers changes. Finding passages still uses OpenAI embeddings, so `OPENAI_API_KEY` is still needed, each question costs a fraction of a cent for its embedding, and switching does not rebuild your index. Local models are usually slower than OpenAI, and exhaustive search shows no cost estimate for them.
 
-> **Tip**
-> Small models, such as the 3B `llama3.2`, often lose their way when they plan their own searches: the answer says there are no papers, or no answer is written. If that happens, choose the **Fast** quality preset, which runs PaperQA's steps in a fixed order, and **Low limits**, which sends fewer requests at once. On a laptop without a graphics card, `llama3.2` gave a cited answer this way in about ten minutes, while the model-planned **Balanced** preset did not.
+### Small or slow local models
+
+**Where to start.** If the model can plan its own searches, start with the **Balanced** quality preset, then set **Passages gathered** to 5 and **Speed limits** to **Low limits**, which sends fewer requests at once. In one test with a small model on a laptop, a question took about 7 minutes this way. With the app's defaults (10 passages, High limits) it took nearly 13 minutes and ran out of searching time. Fewer passages are quicker to read but can miss evidence. These were single runs, so treat the times as rough.
+
+**When to use Fast.** Some small models, such as the 3B `llama3.2`, lose their way when they plan their own searches: the answer says there are no papers, or no answer is written. If that happens, choose the **Fast** quality preset, which runs PaperQA's steps in a fixed order, and keep **Low limits**. On a laptop without a graphics card, `llama3.2` gave a cited answer this way in about ten minutes, while the model-planned **Balanced** preset did not. Fast is only for models with this problem: some models do worse with it.
+
+**Models that think before answering.** Some models think before every reply. PaperQA asks for a separate reply for each passage, so this can make each passage many times slower. You can often turn thinking off on the model server or in the model's chat template. For example, if the model's folder has a `chat_template.jinja` file with an `enable_thinking` default, change that default to false and restart the server. Downloading the model again undoes the change.
+
+**The 500-second limit.** PaperQA stops searching after 500 seconds (`agent.timeout`) and then answers from what it has, so a slow model may give a weaker answer. Writing that answer takes extra time, so the whole question can take longer than 500 seconds.
+
+**Text-only models.** Keep [Images and tables](#images-and-tables) off if the model only reads text, because pictures are sent to it with their passages.
 
 ## Research presets
 

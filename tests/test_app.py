@@ -7169,6 +7169,57 @@ def test_no_scope_change_is_saved_while_the_pdf_folder_is_missing(
     module.st.rerun.assert_not_called()
 
 
+@pytest.mark.parametrize("files", [(), ("notes.txt", "sub/notes.txt")])
+@pytest.mark.parametrize("subfolders_now", [True, False])
+def test_no_scope_change_is_saved_while_the_folder_has_none_of_the_indexed_pdfs(
+    pdf_research_assistant_module, tmp_path, subfolders_now, files
+):
+    module = pdf_research_assistant_module
+
+    patched = draw_scope_settings(
+        module,
+        tmp_path,
+        files=files,
+        saved_scope=("manifest", subfolders_now),
+        chosen={"Search subfolders": not subfolders_now},
+        submitted=True,
+        indexed={"a.pdf", "sub/c.pdf"},
+    )
+
+    module.st.error.assert_called_once_with(module.SCOPE_FOLDER_EMPTY_NOTE.format(folder=tmp_path))
+    assert str(tmp_path) in module.st.error.call_args.args[0]
+    patched["save_value"].assert_not_called()
+    assert not module.st.session_state.get("scope_pending")
+    module.st.rerun.assert_not_called()
+
+
+def test_a_scope_change_is_saved_when_the_folder_and_the_index_are_both_empty(pdf_research_assistant_module, tmp_path):
+    module = pdf_research_assistant_module
+
+    patched = draw_scope_settings(module, tmp_path, files=(), chosen={"Search subfolders": False}, submitted=True)
+
+    module.st.error.assert_not_called()
+    patched["save_value"].assert_called_once_with("recurse_subdirectories", False)
+    assert module.st.session_state.scope_settings_notice == module.SCOPE_EMPTY_INDEX_NOTICE
+
+
+def test_turning_subfolders_on_works_when_every_pdf_is_in_a_subfolder(pdf_research_assistant_module, tmp_path):
+    module = pdf_research_assistant_module
+
+    draw_scope_settings(
+        module,
+        tmp_path,
+        files=("sub/c.pdf",),
+        saved_scope=("manifest", False),
+        chosen={"Search subfolders": True},
+        submitted=True,
+        indexed={"a.pdf"},
+    )
+
+    module.st.error.assert_not_called()
+    assert module.st.session_state.scope_pending["preview"]["added"] == ["sub/c.pdf"]
+
+
 def test_a_saved_scope_change_gives_the_controls_fresh_keys(pdf_research_assistant_module, tmp_path):
     module = pdf_research_assistant_module
     module.st.session_state.pop("scope_settings_round", None)

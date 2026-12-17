@@ -1751,11 +1751,14 @@ def render_rate_profile(settings) -> None:
         saved_settings.save_value(setting.key, chosen)
         current = chosen
     if current == rate_profiles.NO_PROFILE:
-        st.caption(NO_PROFILE_NOTE)
+        note = NO_PROFILE_NOTE
     else:
-        st.caption(rate_profiles.describe_profile(rate_profiles.get_profile(current)))
+        note = rate_profiles.describe_profile(rate_profiles.get_profile(current))
     if local_llm.load_config():
-        st.caption(LOCAL_PROFILE_NOTE)
+        # In the same caption, because one more element here would move every panel below it, and Streamlit
+        # draws a panel that has moved again, closed.
+        note = f"{note}\n\n{LOCAL_PROFILE_NOTE}"
+    st.caption(note)
 
 
 def render_settings_reset() -> None:

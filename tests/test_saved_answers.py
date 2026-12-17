@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -567,15 +568,17 @@ def test_remove_picture_deletes_the_named_picture_and_ignores_one_already_gone(t
     assert _kept_pictures(tmp_path) == []
 
 
-def test_a_delete_that_fails_says_why_and_leaves_the_answer_in_place(tmp_path):
+def test_a_delete_that_fails_says_why_and_leaves_the_answer_in_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
     _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
     files_before = _stored_files(tmp_path)
     denied = ValueError("An IO error occurred: 'Access is denied. (os error 5)'")
 
-    with mock.patch.object(saved_answers, "delete_from_search", side_effect=denied):
+    with mock.patch.object(saved_answers, "delete_from_search", side_effect=denied) as delete:
         error, left_behind = saved_answers.delete_answer(tmp_path, str(response.session.id))
 
+    assert delete.call_count == saved_answers.SAVE_ATTEMPTS
     assert error == "ValueError: An IO error occurred: 'Access is denied. (os error 5)'"
     assert left_behind is None
     assert [answer["id"] for answer in saved_answers.search(tmp_path, "sky")["answers"]] == [str(response.session.id)]
@@ -671,16 +674,26 @@ def test_tidying_up_does_not_delete_from_the_search_again(tmp_path):
     for response in (first, second):
         _save(tmp_path, response)
     real_delete = saved_answers.delete_from_search
+    real_tidy_up = saved_answers.tidy_up
     deleted = []
+    deleted_before_tidying = []
 
     async def delete(index, file_location):
         deleted.append(file_location)
         await real_delete(index, file_location)
 
-    with mock.patch.object(saved_answers, "delete_from_search", delete):
+    async def tidy_up(*args):
+        deleted_before_tidying.extend(deleted)
+        return await real_tidy_up(*args)
+
+    with mock.patch.object(saved_answers, "delete_from_search", delete), mock.patch.object(
+        saved_answers, "tidy_up", tidy_up
+    ):
         assert saved_answers.delete_answer(tmp_path, str(first.session.id)) == (None, None)
 
-    assert sorted(deleted) == sorted([str(first.session.id), str(second.session.id)])
+    # A delete Windows refused is tried again, so an answer can be there twice.
+    assert set(deleted_before_tidying) == {str(first.session.id), str(second.session.id)}
+    assert deleted == deleted_before_tidying
     assert saved_answers.search(tmp_path, "cannot")["searched"] == 0
 
 
@@ -714,14 +727,92 @@ def test_search_says_the_index_could_not_be_opened_rather_than_that_the_search_w
 def test_a_delete_that_fails_while_saving_lets_go_of_the_writer_lock(tmp_path, failing_saves, monkeypatch):
     # A writer left holding the lock would make every later save or delete in the folder wait for it.
     monkeypatch.setattr(saved_answers, "LOCK_ATTEMPTS", 1)
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
     _save(tmp_path, response)
-    failing_saves["left"] = 1
+    failing_saves["left"] = saved_answers.SAVE_ATTEMPTS
 
     assert saved_answers.delete_answer(tmp_path, str(response.session.id))[0] is not None
 
     assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
+
+
+def _hold_index_record(directory):
+    """Keep the answers' meta.json open, so that Windows refuses to replace it. A commit writes the files that mark
+    answers as deleted just before it, so a delete fails with those left behind (#239)."""
+    return (saved_answers.answers_folder(directory) / "index" / "meta.json").open()
+
+
+only_windows = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to replace an open file")
+
+
+@only_windows
+def test_an_answer_can_be_deleted_after_a_delete_that_failed_part_way(tmp_path, monkeypatch):
+    gone = _response()
+    _save(tmp_path, gone)
+    _save(tmp_path, _response("Other?", "Another answer about the sky."))
+
+    with _hold_index_record(tmp_path), monkeypatch.context() as patcher:
+        patcher.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+        error, _left_behind = saved_answers.delete_answer(tmp_path, str(gone.session.id))
+
+    assert "Access is denied" in error
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 2
+
+    assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 1
+
+
+@only_windows
+def test_a_delete_that_fails_part_way_is_tried_again_without_the_files_it_left(tmp_path, monkeypatch):
+    gone = _response()
+    _save(tmp_path, gone)
+    _save(tmp_path, _response("Other?", "Another answer about the sky."))
+    real_sleep = asyncio.sleep
+    pauses = []
+
+    with _hold_index_record(tmp_path) as held:
+
+        async def let_go(seconds):
+            pauses.append(seconds)
+            held.close()
+            await real_sleep(seconds)
+
+        monkeypatch.setattr(saved_answers.asyncio, "sleep", let_go)
+        assert saved_answers.delete_answer(tmp_path, str(gone.session.id)) == (None, None)
+
+    assert pauses[0] == saved_answers.RETRY_PAUSE_SECONDS
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 1
+
+
+def test_a_delete_that_fails_after_committing_counts_as_deleted(tmp_path, failing_saves, monkeypatch):
+    monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
+    response = _response()
+    _save(tmp_path, response)
+    # Every try would fail, so only seeing that the answer has gone ends the delete well.
+    failing_saves.update(left=saved_answers.SAVE_ATTEMPTS, after_commit=True)
+
+    assert saved_answers.delete_answer(tmp_path, str(response.session.id)) == (None, None)
+
+    assert saved_answers.search(tmp_path, "sky")["searched"] == 0
+    assert _stored_files(tmp_path) == []
+
+
+def test_out_of_search_tells_a_deleted_answer_from_one_still_kept(tmp_path):
+    gone = _response()
+    kept = _response("Other?", "Another answer.")
+    _save(tmp_path, gone)
+    _save(tmp_path, kept)
+    saved_answers.delete_answer(tmp_path, str(gone.session.id))
+
+    assert asyncio.run(saved_answers.out_of_search(tmp_path, str(gone.session.id))) is True
+    assert asyncio.run(saved_answers.out_of_search(tmp_path, str(kept.session.id))) is False
+
+
+def test_out_of_search_takes_an_answer_as_still_kept_when_the_index_cannot_be_read(tmp_path):
+    with mock.patch.object(saved_answers, "open_index", side_effect=OSError("in use")):
+        assert asyncio.run(saved_answers.out_of_search(tmp_path, "some-id")) is False
 
 
 def test_a_delete_waits_only_a_little_for_a_writer_lock_another_save_holds(tmp_path, monkeypatch):
@@ -736,11 +827,15 @@ def test_a_delete_waits_only_a_little_for_a_writer_lock_another_save_holds(tmp_p
             pass
 
     asyncio.run(hold())
+    real_delete = saved_answers.delete_from_search
     try:
-        error, _left_behind = saved_answers.delete_answer(tmp_path, str(response.session.id))
+        with mock.patch.object(saved_answers, "delete_from_search", side_effect=real_delete) as delete:
+            error, _left_behind = saved_answers.delete_answer(tmp_path, str(response.session.id))
     finally:
         saved_answers.release_writer(holder)
 
+    # The wait for the lock is the only one: the tries after a failed write would each wait for it again.
+    assert delete.call_count == 1
     assert error is not None
     assert "lock" in error.lower()
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1

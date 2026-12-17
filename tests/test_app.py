@@ -3641,8 +3641,17 @@ def test_rate_profile_says_what_it_means_for_a_local_model(pdf_research_assistan
 
     draw_rate_profile(module, settings=_fake_settings(rate_profile="Standard"), local=local)
 
-    shown = [call.args[0] for call in module.st.caption.call_args_list]
-    assert shown == [rate_profiles.describe_profile(rate_profiles.get_profile("Standard")), module.LOCAL_PROFILE_NOTE]
+    described = rate_profiles.describe_profile(rate_profiles.get_profile("Standard"))
+    module.st.caption.assert_called_once_with(f"{described}\n\n{module.LOCAL_PROFILE_NOTE}")
+
+
+def test_limits_that_match_no_profile_also_say_what_they_mean_for_a_local_model(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    local = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
+
+    draw_rate_profile(module, settings=_fake_settings(), local=local)
+
+    module.st.caption.assert_called_once_with(f"{module.NO_PROFILE_NOTE}\n\n{module.LOCAL_PROFILE_NOTE}")
 
 
 def test_page_draws_the_rate_profile_from_the_settings_it_built():

@@ -386,3 +386,38 @@ def test_an_index_setting_changed_after_a_move_starts_a_new_index_and_back_finds
     saved_settings.save_value("chunk_chars", 5000)
     page.run()
     assert "Index available for 2 PDFs in the PDF folder." in texts(page)
+
+
+def sidebar_panels(page) -> dict:
+    """Return each sidebar panel's title by its place in the sidebar, which is how the browser recognises a panel."""
+    return {place: block.label for place, block in page.sidebar.children.items() if block.type == "expander"}
+
+
+def click_local_llm_button(page, label):
+    next(button for button in page.sidebar.button if button.label == label).click()
+    page.run()
+    assert not page.exception
+
+
+def test_sidebar_panels_stay_in_place_when_the_answer_model_changes(two_libraries, monkeypatch):
+    """A panel that moves is drawn again closed, which hides the message shown inside it."""
+    from pdf_research_assistant import local_llm
+
+    monkeypatch.setattr(local_llm, "CONFIG_PATH", two_libraries["root"] / "local_llm.json")
+    monkeypatch.setattr(local_llm, "check_connection", mock.Mock(return_value=(True, "Ready: it works.")))
+    page = open_page()
+    before = sidebar_panels(page)
+    assert "Local LLM setup" in before.values()
+    next(box for box in page.sidebar.text_input if box.label == "Model name").set_value("llama3.2")
+
+    click_local_llm_button(page, "Use this local model")
+
+    assert "Ready: it works. Answers will now use this local model." in texts(page)
+    assert "Answers come from a local model" in texts(page)
+    assert sidebar_panels(page) == before
+
+    click_local_llm_button(page, "Switch back to OpenAI")
+
+    assert "Answers will now use OpenAI again." in texts(page)
+    assert "Answers come from a local model" not in texts(page)
+    assert sidebar_panels(page) == before

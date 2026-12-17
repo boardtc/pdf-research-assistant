@@ -1764,11 +1764,16 @@ def render_rate_profile(settings) -> None:
 def render_settings_reset() -> None:
     """Offer to remove every saved sidebar setting, once at least one is saved."""
     saved = saved_settings.load()
-    if any(key in saved for key in SAVED_SETTING_KEYS) and st.button(SETTINGS_RESET_LABEL, key="answer_settings_reset"):
-        saved_settings.forget(SAVED_SETTING_KEYS)
-        # The browser keeps the old values in controls it has already drawn, so draw new ones.
-        st.session_state.answer_settings_round = st.session_state.get("answer_settings_round", 0) + 1
-        st.rerun()
+    # The container is drawn even with no button in it, to keep the button's place. Otherwise the panels below
+    # would move when the button comes or goes, and Streamlit draws a panel that has moved again, closed.
+    with st.container():
+        if any(key in saved for key in SAVED_SETTING_KEYS) and st.button(
+            SETTINGS_RESET_LABEL, key="answer_settings_reset"
+        ):
+            saved_settings.forget(SAVED_SETTING_KEYS)
+            # The browser keeps the old values in controls it has already drawn, so draw new ones.
+            st.session_state.answer_settings_round = st.session_state.get("answer_settings_round", 0) + 1
+            st.rerun()
 
 
 def one_off_widget_key(name: str, usual: object = "") -> str:

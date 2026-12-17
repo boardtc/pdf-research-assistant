@@ -421,3 +421,32 @@ def test_sidebar_panels_stay_in_place_when_the_answer_model_changes(two_librarie
     assert "Answers will now use OpenAI again." in texts(page)
     assert "Answers come from a local model" not in texts(page)
     assert sidebar_panels(page) == before
+
+
+def test_sidebar_panels_stay_in_place_when_the_first_setting_is_saved_and_when_it_is_reset(two_libraries):
+    """The button that goes back to the defaults is only there while a setting is saved, above most panels."""
+    from pdf_research_assistant import saved_settings
+
+    def reset_buttons():
+        return [button for button in page.sidebar.button if button.label == "Go back to the default settings"]
+
+    page = open_page()
+    before = sidebar_panels(page)
+    assert "Local LLM setup" in before.values()
+    assert not reset_buttons()
+
+    next(box for box in page.sidebar.selectbox if box.label == "Speed limits").set_value("Standard")
+    page.run()
+
+    assert not page.exception
+    assert saved_settings.load() == {"rate_profile": "Standard"}
+    assert len(reset_buttons()) == 1
+    assert sidebar_panels(page) == before
+
+    reset_buttons()[0].click()
+    page.run()
+
+    assert not page.exception
+    assert saved_settings.load() == {}
+    assert not reset_buttons()
+    assert sidebar_panels(page) == before

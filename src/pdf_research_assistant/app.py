@@ -1719,13 +1719,15 @@ def render_pre_prompt(settings) -> None:
         help=setting.help,
         key=setting_widget_key(setting.key),
     )
-    # Space around the text is dropped when it is saved, so it is no change.
-    if typed.strip() != current:
-        try:
-            saved_settings.save_value(setting.key, typed)
-            current = typed.strip()
-        except ValueError as exc:
-            st.error(f"{PRE_PROMPT_REFUSED_NOTE} {exc}")
+    # Always drawn, so an error never moves the panels below; see render_settings_reset.
+    with st.container():
+        # Space around the text is dropped when it is saved, so it is no change.
+        if typed.strip() != current:
+            try:
+                saved_settings.save_value(setting.key, typed)
+                current = typed.strip()
+            except ValueError as exc:
+                st.error(f"{PRE_PROMPT_REFUSED_NOTE} {exc}")
     st.caption(PRE_PROMPT_ON_NOTE if current else PRE_PROMPT_OFF_NOTE)
     st.caption(prompt_hooks.POST_PROMPT_NOTE)
 
@@ -2607,16 +2609,19 @@ def render_library_picker(busy: bool) -> None:
             LIBRARY_LABEL, names, index=names.index(current), key=f"library_picker_{current}",
             help=LIBRARY_HELP, disabled=busy,
         )
-        if busy:
-            st.caption(LIBRARY_BUSY_NOTE)
-        if chosen != current:
+        # Both containers are always drawn, so what comes and goes in them never moves the panels below; see
+        # render_settings_reset.
+        with st.container():
             if busy:
-                st.warning(LIBRARY_BUSY_NOTE)
-            else:
-                use_chosen_library(libraries.switch(chosen, bootstrap.FIRST_LIBRARY))
-                return
-        if len(names) > 1:
-            render_library_remove(current, busy)
+                st.caption(LIBRARY_BUSY_NOTE)
+            if chosen != current:
+                if busy:
+                    st.warning(LIBRARY_BUSY_NOTE)
+                else:
+                    use_chosen_library(libraries.switch(chosen, bootstrap.FIRST_LIBRARY))
+                    return
+            if len(names) > 1:
+                render_library_remove(current, busy)
         with st.expander(LIBRARY_ADD_TITLE):
             with st.form("library_add_form", clear_on_submit=True):
                 name = st.text_input("Library name", max_chars=libraries.MAX_LENGTH)
@@ -2625,8 +2630,9 @@ def render_library_picker(busy: bool) -> None:
                 )
                 paper_list = st.text_input("Paper list (optional)", help="A manifest.csv for this library.")
                 submitted = st.form_submit_button(LIBRARY_ADD_LABEL, disabled=busy)
-        if submitted:
-            add_library(name, paper_dir, paper_list, busy)
+        with st.container():
+            if submitted:
+                add_library(name, paper_dir, paper_list, busy)
 
 
 def render_sidebar(

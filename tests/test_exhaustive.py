@@ -492,6 +492,18 @@ def test_estimate_run_leaves_cost_unknown_when_model_has_no_price(exhaustive_mod
     assert estimate["cost_usd"] is None
 
 
+def test_estimate_run_says_whether_the_model_is_local(exhaustive_module):
+    from pdf_research_assistant import local_llm
+
+    settings = _settings()
+    assert exhaustive_module.estimate_run([_paper(exhaustive_module)], "q", settings, _count_chars)["local"] is False
+
+    _name, settings.summary_llm_config = local_llm.litellm_model(
+        {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3"}
+    )
+    assert exhaustive_module.estimate_run([_paper(exhaustive_module)], "q", settings, _count_chars)["local"] is True
+
+
 def test_estimate_run_derives_minutes_from_the_rate_limit(exhaustive_module):
     settings = _settings(rate_limit={"gpt-4o-mini": "100 per 1 minute"})
 

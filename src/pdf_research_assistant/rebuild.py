@@ -25,6 +25,7 @@ from pdf_research_assistant import (
     index_record,
     libraries,
     local_llm,
+    openai_use,
     rebuild_client,
     rebuild_estimate,
 )
@@ -835,6 +836,7 @@ def print_estimate(files_in_scope: set[str]):
     print(ESTIMATE_HEADING)
     for line in rebuild_estimate.describe(result):
         print(f"- {line}")
+    print(f"- {openai_use.describe_rebuild(settings)}")
     if result.identical:
         for line in identical_pdfs.describe(result.identical, paper_list=bool(get_allowed_paths())):
             print_anyway(line)

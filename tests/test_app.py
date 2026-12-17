@@ -66,12 +66,14 @@ def _fake_settings(**changes):
     values = {
         "llm": "gpt-4o-mini",
         "embedding": "text-embedding-3-small",
+        "embedding_config": None,
         "paper_directory": Path("papers"),
         "use_absolute_paper_directory": False,
         "parse_pdf": _fake_pdf_reader,
         "reader_config": {"chunk_chars": 5000, "overlap": 250},
         "multimodal": False,
         "enrichment_llm": "gpt-4o",
+        "enrichment_llm_config": None,
         "evidence_k": 10,
         "answer_max_sources": 5,
         "answer_length": "about 200 words, but can be longer",
@@ -88,6 +90,7 @@ def _fake_settings(**changes):
         summary_llm_config={},
         llm_config={},
         embedding=values["embedding"],
+        embedding_config=values["embedding_config"],
         answer=SimpleNamespace(
             evidence_k=values["evidence_k"],
             answer_max_sources=values["answer_max_sources"],
@@ -108,6 +111,7 @@ def _fake_settings(**changes):
             reader_config=values["reader_config"],
             multimodal=values["multimodal"],
             enrichment_llm=values["enrichment_llm"],
+            enrichment_llm_config=values["enrichment_llm_config"],
             use_doc_details=False,
         ),
         agent=SimpleNamespace(
@@ -497,6 +501,16 @@ def test_no_run_is_offered_when_no_paper_can_be_searched():
         module.st.error.assert_any_call("No papers can be searched yet. Run pdf-research-rebuild first.")
 
     assert "Run paid search" not in labels
+
+
+@pytest.mark.parametrize("local, label", [(False, "Run paid search"), (True, "Run search")])
+def test_a_run_is_called_paid_only_when_openai_answers(local, label):
+    state = _empty_state() | {"exhaustive_pending": {"question": "q", "plan": READY_PLAN | {"local": local}}}
+
+    with imported_pdf_research_assistant(app_state=state, button_values=[False, False, False]) as module:
+        labels = {call.kwargs.get("key"): call.args[0] for call in module.st.button.call_args_list}
+
+    assert labels["confirm_exhaustive"] == label
 
 
 def test_dismissing_an_unrunnable_plan_clears_it():
@@ -1297,10 +1311,11 @@ def test_import_renders_history_and_assistant_history_actions():
     ) as module:
         assert module.st.chat_message.call_args_list[:2] == [mock.call("user"), mock.call("assistant")]
         # The active index details (index and PDF folders, no paper list here) and the sidebar's guide and
-        # fixed index settings are Markdown too, as are the research preset line, the save form's title and
+        # fixed index settings are Markdown too, as are the local index models' guides, the research preset line, the save form's title and
         # the import title; they are drawn before the chat.
         fixed_index_settings = [s for s in module.settings_groups.REINDEX_SETTINGS if s.write is None]
-        lines_before_chat = 2 + 2 + 2 + len(fixed_index_settings)
+        local_index_models = len(module.LOCAL_INDEX_MODELS)
+        lines_before_chat = 2 + 2 + 2 + len(fixed_index_settings) + local_index_models
         chat_markdown = module.st.markdown.call_args_list[lines_before_chat:]
         assert chat_markdown[:2] == [mock.call("User question"), mock.call("Assistant answer")]
         module.st.caption.assert_any_call("Cost: $0.2500")
@@ -2153,9 +2168,19 @@ def test_the_index_defaults_button_forgets_every_saved_index_setting(pdf_researc
     patched = draw_index_settings(module, saved={"chunk_chars": 3000}, clicked={"index_settings_reset"})
 
     module.st.button.assert_any_call(module.INDEX_SETTINGS_RESET_LABEL, key="index_settings_reset")
-    patched["forget"].assert_called_once_with(["embedding", "chunk_chars", "overlap", "full_page", "multimodal"])
+    patched["forget"].assert_called_once_with(
+        ["embedding", "chunk_chars", "overlap", "full_page", "multimodal", "enrichment_llm"]
+    )
     assert module.st.session_state.index_settings_round == 1
     module.st.rerun.assert_called_once_with()
+
+
+def test_the_index_defaults_button_is_offered_when_only_a_local_picture_model_is_saved(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_index_settings(module, saved={"enrichment_llm": {"model": "vision"}})
+
+    assert "index_settings_reset" in _button_keys(module)
 
 
 def test_the_index_defaults_button_changes_nothing_until_clicked(pdf_research_assistant_module):
@@ -2278,7 +2303,7 @@ def test_index_changes_note_says_how_to_end_the_warning(pdf_research_assistant_m
     note = pdf_research_assistant_module.INDEX_CHANGES_NOTE
 
     assert "put these settings back" in note
-    assert "Library and index settings" in note
+    assert "in the sidebar" in note
     assert "index every PDF again" in note
     assert f"**{pdf_research_assistant_module.REBUILD_LABEL}**" in note
 
@@ -2390,6 +2415,8 @@ def test_page_shows_both_settings_groups_with_the_local_llm_panel_in_the_instant
             module.ONE_OFF_TITLE,
             "Local LLM setup",
             "Library and index settings",
+            "Local embedding model",
+            "Local picture model",
             module.SCOPE_SETTINGS_PANEL,
             module.RESEARCH_PRESETS_PANEL,
             module.RESEARCH_PRESET_FILES_PANEL,
@@ -2398,8 +2425,9 @@ def test_page_shows_both_settings_groups_with_the_local_llm_panel_in_the_instant
             # Drawn under the chat.
             module.ESTIMATE_DETAILS_TITLE,
         ]
-        # Once for the page, and once more for the estimate, after the sidebar may have saved a change.
-        assert module.bootstrap.build_settings.call_args_list == [mock.call(), mock.call()]
+        # Once for the page, and again for the estimate and for what is sent to OpenAI, after the sidebar may have
+        # saved a change.
+        assert module.bootstrap.build_settings.call_args_list == [mock.call(), mock.call(), mock.call()]
 
 
 def test_render_history_shows_a_user_message_without_answer_actions(pdf_research_assistant_module):
@@ -2891,6 +2919,16 @@ def test_estimate_for_exhaustive_search_points_to_its_own_estimate(pdf_research_
     assert line == f"{module.ESTIMATE_LABEL} {module.estimate.badge(module.estimate.HIGHER_COST)}"
     module.st.caption.assert_called_once_with(module.EXHAUSTIVE_ESTIMATE_NOTE)
     module.bootstrap.build_settings.assert_not_called()
+
+
+def test_estimate_for_exhaustive_search_gives_no_cost_for_a_local_model(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    line = draw_estimate(module, search_mode=module.EXHAUSTIVE_MODE, local={"model": "llama3.2"})
+
+    assert line == f"{module.ESTIMATE_LABEL} {module.estimate.badge(module.estimate.LOCAL)}"
+    module.st.caption.assert_called_once_with(module.EXHAUSTIVE_LOCAL_ESTIMATE_NOTE)
+    assert "cost" not in module.EXHAUSTIVE_LOCAL_ESTIMATE_NOTE
 
 
 def test_exhaustive_estimate_note_says_it_asks_before_starting(pdf_research_assistant_module):
@@ -3832,12 +3870,15 @@ SAVED_LOCAL_LLM = {"provider": "openai_compatible", "address": "http://localhost
 READY_MESSAGE = "Ready: it works."
 
 
-def draw_local_llm_panel(module, *, saved=None, clicked=(), check=(True, READY_MESSAGE), typed=None, provider=None):
+def draw_local_llm_panel(
+    module, *, saved=None, clicked=(), check=(True, READY_MESSAGE), typed=None, provider=None, thinking_off=False
+):
     """Draw the panel with chosen saved settings, typed values, clicked buttons and check result."""
     st = module.st
     for shown in (st.caption, st.success, st.error, st.markdown, st.rerun, st.expander, st.selectbox, st.text_input):
         shown.reset_mock()
     st.button = mock.Mock(side_effect=lambda _label, key=None, **_kwargs: key in clicked)
+    st.checkbox = mock.Mock(side_effect=lambda _label, value=False, **_kwargs: value or thinking_off)
     if provider:
         st.selectbox = mock.Mock(return_value=provider)
     if typed:
@@ -4067,6 +4108,287 @@ def test_local_llm_help_names_both_usual_addresses_and_what_the_model_needs(pdf_
 def test_page_draws_the_local_llm_panel():
     with imported_pdf_research_assistant() as module:
         module.st.expander.assert_any_call("Local LLM setup")
+
+
+def test_local_llm_use_button_saves_that_thinking_is_turned_off(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_llm_panel(
+        module, clicked={"local_llm_save"}, typed={"Model name": "qwen3"}, thinking_off=True
+    )
+
+    patched["save_config"].assert_called_once_with(
+        {"provider": "ollama", "address": "http://localhost:11434", "model": "qwen3", "turn_off_thinking": True}
+    )
+
+
+@pytest.mark.parametrize("saved, ticked", [(SAVED_LOCAL_LLM, False), (SAVED_LOCAL_LLM | {"turn_off_thinking": True}, True)])
+def test_local_llm_panel_shows_whether_thinking_is_turned_off(pdf_research_assistant_module, saved, ticked):
+    module = pdf_research_assistant_module
+
+    draw_local_llm_panel(module, saved=saved)
+
+    module.st.checkbox.assert_called_once_with(
+        module.THINKING_OFF_LABEL, value=ticked, key="local_llm_thinking_off", help=module.THINKING_OFF_HELP
+    )
+
+
+@pytest.mark.parametrize("clicked", ["local_llm_save", "local_llm_clear"])
+def test_changing_the_answer_model_works_the_rebuild_estimate_out_again(pdf_research_assistant_module, clicked):
+    module = pdf_research_assistant_module
+    module.st.session_state[module.REBUILD_ESTIMATE_STATE] = "old estimate"
+
+    draw_local_llm_panel(module, saved=SAVED_LOCAL_LLM, clicked={clicked})
+
+    assert module.REBUILD_ESTIMATE_STATE not in module.st.session_state
+
+
+# Local models used while indexing.
+
+LOCAL_EMBEDDING = {"provider": "ollama", "address": "http://localhost:11434", "model": "qwen3-embedding:0.6b"}
+LOCAL_PICTURES = {
+    "provider": "openai_compatible", "address": "http://localhost:8080/v1", "model": "vision", "turn_off_thinking": True
+}
+
+
+def _local_settings(**changes):
+    """Stand in for settings with a local embedding model, a local picture model, or both."""
+    from pdf_research_assistant import local_llm
+
+    embedding, pictures = changes.pop("embedding", None), changes.pop("pictures", None)
+    if embedding:
+        changes["embedding"], changes["embedding_config"] = local_llm.litellm_embedding(embedding)
+    if pictures:
+        changes["enrichment_llm"], changes["enrichment_llm_config"] = local_llm.litellm_picture_model(pictures)
+    return _fake_settings(**changes)
+
+
+def draw_local_index_model(
+    module, key, *, settings=None, clicked=(), check=(True, READY_MESSAGE), typed=None, rebuilding=False,
+    thinking_off=False,
+):
+    """Draw the panel for a local embedding or picture model, and return the mocks it can call."""
+    st = module.st
+    typed = typed or {}
+    for shown in (st.caption, st.success, st.error, st.markdown, st.rerun, st.expander):
+        shown.reset_mock()
+    st.button = mock.Mock(side_effect=lambda _label, key=None, disabled=False, **_kwargs: key in clicked and not disabled)
+    st.checkbox = mock.Mock(side_effect=lambda _label, value=False, **_kwargs: value or thinking_off)
+    st.selectbox = mock.Mock(side_effect=lambda _label, options, index=0, **_kwargs: options[index])
+    st.text_input = mock.Mock(side_effect=lambda label, value="", **_kwargs: typed.get(label, value))
+    with mock.patch.multiple(
+        module.local_llm, check_embedding=mock.Mock(return_value=check), check_pictures=mock.Mock(return_value=check)
+    ), mock.patch.multiple(
+        module.saved_settings, save_value=mock.DEFAULT, forget=mock.DEFAULT
+    ) as saving, mock.patch.object(
+        module.rebuild_client, "get_run", return_value={"pid": 1} if rebuilding else None
+    ):
+        module.render_local_index_model(key, settings or _fake_settings())
+        return saving | {
+            "check_embedding": module.local_llm.check_embedding, "check_pictures": module.local_llm.check_pictures
+        }
+
+
+def _buttons(module):
+    return {call.kwargs["key"]: call for call in module.st.button.call_args_list}
+
+
+def test_embedding_panel_starts_empty_and_says_openai_is_used(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(module, "embedding")
+
+    module.st.expander.assert_called_once_with("Local embedding model")
+    module.st.caption.assert_called_once_with(
+        "Passages are found with OpenAI (`text-embedding-3-small`), which is sent your PDFs' text."
+    )
+    assert list(_buttons(module)) == ["local_llm_embedding_check", "local_llm_embedding_save"]
+    # An embedding model never thinks.
+    module.st.checkbox.assert_not_called()
+    patched["check_embedding"].assert_not_called()
+
+
+def test_embedding_panel_shows_the_saved_model_and_offers_to_switch_back(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_local_index_model(module, "embedding", settings=_local_settings(embedding=LOCAL_EMBEDDING))
+
+    shown = module.st.caption.call_args.args[0].replace("\\", "")
+    assert shown == "Passages are found with the local model qwen3-embedding:0.6b (Ollama at http://localhost:11434)."
+    assert module.st.text_input.call_args_list[-1].kwargs["value"] == "qwen3-embedding:0.6b"
+    clear = _buttons(module)["local_llm_embedding_clear"]
+    assert clear.args[0] == "Use OpenAI as the embedding model"
+
+
+def test_embedding_check_tries_a_passage_of_the_chosen_size_and_saves_nothing(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(
+        module, "embedding", clicked={"local_llm_embedding_check"}, typed={"Model name": "qwen3-embedding:0.6b"}
+    )
+
+    patched["check_embedding"].assert_called_once_with(LOCAL_EMBEDDING, 5000)
+    module.st.success.assert_called_once_with(READY_MESSAGE)
+    patched["save_value"].assert_not_called()
+
+
+def test_a_failed_check_is_shown_as_an_error(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_local_index_model(
+        module, "embedding", clicked={"local_llm_embedding_check"}, check=(False, "Model missing.")
+    )
+
+    module.st.error.assert_called_once_with("Model missing.")
+
+
+def test_using_an_embedding_model_saves_it_and_redraws_the_index_settings(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    module.st.session_state[module.REBUILD_ESTIMATE_STATE] = "old estimate"
+
+    patched = draw_local_index_model(
+        module, "embedding", clicked={"local_llm_embedding_save"}, typed={"Model name": "qwen3-embedding:0.6b"}
+    )
+
+    patched["save_value"].assert_called_once_with("embedding", LOCAL_EMBEDDING)
+    notice = module.st.session_state.local_llm_embedding_notice
+    assert notice.startswith(READY_MESSAGE) and "**Rebuild the index**" in notice
+    # The index settings form lists the embedding model, so it and these boxes start afresh.
+    assert module.st.session_state.index_settings_round == 1
+    assert module.REBUILD_ESTIMATE_STATE not in module.st.session_state
+    module.st.rerun.assert_called_once_with()
+
+
+def test_an_embedding_model_that_fails_the_check_is_not_saved(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(
+        module, "embedding", clicked={"local_llm_embedding_save"}, check=(False, "Model missing.")
+    )
+
+    patched["save_value"].assert_not_called()
+    module.st.error.assert_called_once_with("Model missing. Nothing was changed.")
+    module.st.rerun.assert_not_called()
+
+
+def test_switching_the_embedding_back_to_openai_forgets_the_local_model(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(
+        module, "embedding", settings=_local_settings(embedding=LOCAL_EMBEDDING),
+        clicked={"local_llm_embedding_clear"},
+    )
+
+    patched["forget"].assert_called_once_with(["embedding"])
+    assert "OpenAI again" in module.st.session_state.local_llm_embedding_notice
+    module.st.rerun.assert_called_once_with()
+
+
+def test_a_local_index_model_shows_its_notice_once(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+    module.st.session_state.local_llm_embedding_notice = "Saved."
+
+    draw_local_index_model(module, "embedding")
+
+    module.st.success.assert_called_once_with("Saved.")
+    assert "local_llm_embedding_notice" not in module.st.session_state
+
+
+def test_local_index_models_cannot_be_changed_while_a_rebuild_uses_them(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(
+        module, "embedding", settings=_local_settings(embedding=LOCAL_EMBEDDING), rebuilding=True,
+        clicked={"local_llm_embedding_save", "local_llm_embedding_clear"},
+    )
+
+    buttons = _buttons(module)
+    assert buttons["local_llm_embedding_save"].kwargs["disabled"] is True
+    assert buttons["local_llm_embedding_clear"].kwargs["disabled"] is True
+    module.st.caption.assert_called_with(module.REBUILD_LOCKED_NOTE)
+    patched["save_value"].assert_not_called()
+
+
+def test_picture_panel_saves_a_model_that_reads_pictures_with_thinking_off(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    patched = draw_local_index_model(
+        module, "enrichment_llm", clicked={"local_llm_enrichment_llm_save"}, typed={"Model name": "gemma"},
+        thinking_off=True,
+    )
+
+    picked = {"provider": "ollama", "address": "http://localhost:11434", "model": "gemma", "turn_off_thinking": True}
+    patched["check_pictures"].assert_called_once_with(picked)
+    patched["save_value"].assert_called_once_with("enrichment_llm", picked)
+    assert "described by this local model" in module.st.session_state.local_llm_enrichment_llm_notice
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        ({}, "No local picture model is set, so with enrichment pictures would go to OpenAI (`gpt-4o`)."),
+        (
+            {"multimodal": True},
+            "No local picture model is set, so pictures are sent to OpenAI (`gpt-4o`) to be described.",
+        ),
+        ({"pictures": LOCAL_PICTURES}, "Pictures are described by the local model vision"),
+    ],
+)
+def test_page_says_where_pictures_go(pdf_research_assistant_module, changes, expected):
+    shown = pdf_research_assistant_module.describe_index_model("enrichment_llm", _local_settings(**changes))
+
+    assert shown.startswith(expected)
+
+
+def test_index_settings_say_where_pictures_go_under_images_and_tables(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_index_settings(module)
+
+    captions = [call.args[0] for call in module.st.caption.call_args_list]
+    assert captions[captions.index(module.MEDIA_GUIDE) + 1] == module.describe_index_model(
+        "enrichment_llm", _fake_settings()
+    )
+
+
+def test_index_settings_list_the_local_embedding_model_in_use(pdf_research_assistant_module):
+    module = pdf_research_assistant_module
+
+    draw_index_settings(module, settings=_local_settings(embedding=LOCAL_EMBEDDING))
+
+    call = _control(module.st.selectbox, "Embedding model")
+    chosen = call.args[1][call.kwargs["index"]]
+    assert chosen == LOCAL_EMBEDDING
+    assert "qwen3-embedding:0.6b" in call.kwargs["format_func"](chosen)
+
+
+@pytest.mark.parametrize("mode", ["Query", "Exhaustive"])
+def test_page_always_says_what_is_sent_to_openai(mode):
+    with imported_pdf_research_assistant(search_mode=mode) as module:
+        expected = module.openai_use.describe(module.bootstrap.build_settings(), exhaustive=mode == "Exhaustive")
+        assert expected.startswith("**Sent to OpenAI:** when you ask, the question and")
+        module.st.caption.assert_any_call(expected)
+
+
+@pytest.mark.parametrize(
+    "changes, label, sent",
+    [
+        ({}, "Start paid rebuild", "- Sent to OpenAI: the text of the PDFs being indexed"),
+        ({"embedding": LOCAL_EMBEDDING}, "Start rebuild", "- Sent to OpenAI: text from the first pages"),
+    ],
+)
+def test_a_rebuild_is_called_paid_only_when_it_can_cost_money(pdf_research_assistant_module, changes, label, sent):
+    module = pdf_research_assistant_module
+    module.st.markdown.reset_mock()
+    module.st.button = mock.Mock(return_value=False)
+    local = bool(changes)
+    estimate = _rebuild_estimate(local_embedding=local, embedding_cost=0.0 if local else 0.0003)
+
+    with mock.patch.object(module, "get_rebuild_estimate", return_value=estimate):
+        module.render_rebuild_pending(_local_settings(**changes), Path("active-shard"), 2, 0)
+
+    assert module.st.button.call_args_list[0].args[0] == label
+    assert sent in _markdown_text(module)
 
 
 # Rebuilding the index from the app
@@ -6855,7 +7177,7 @@ def test_a_scope_change_waiting_for_confirmation_shows_the_warning_with_the_coun
     (warning,) = [call.args[0] for call in module.st.warning.call_args_list]
     assert "This changes the index you are using. It does not start a new one." in warning
     assert "`active-shard`" in warning
-    assert "1 PDF would be added to the index and read, which costs money: `x.pdf`" in warning
+    assert "1 PDF would be added to the index and read, which costs money with OpenAI's models: `x.pdf`" in warning
     assert "1 PDF would be removed from the index: `sub/c.pdf`" in warning
     assert "Nothing is saved until you confirm." in warning
     patched["save_value"].assert_not_called()

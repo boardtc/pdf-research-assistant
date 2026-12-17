@@ -27,7 +27,7 @@ def run_exhaustive_question(question: str) -> None:
     if not exhaustive_client.can_run(plan):
         print(exhaustive_client.NOTHING_TO_SEARCH_MESSAGE)
         return
-    if input("\nType yes to run this paid search: ").strip().lower() != "yes":
+    if input(f"\nType yes to run this {'' if plan.get('local') else 'paid '}search: ").strip().lower() != "yes":
         print("Cancelled. No API calls were made.")
         return
 

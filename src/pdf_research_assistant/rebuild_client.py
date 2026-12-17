@@ -54,6 +54,7 @@ USAGE_FIELDS = ("calls", "prompt_tokens", "completion_tokens")
 COMPARISON_HEADING = "Estimate against the usage reported in each response, for the {count} this rebuild started:"
 NO_ESTIMATE_HEADING = "Usage reported in each response (no estimate to compare it with):"
 BILLED_NOTE = "Billed: not known: OpenAI's responses don't include it"
+NOTHING_BILLED_NOTE = "Billed: nothing, as only local models were used"
 PRICE_LIST_NOTE = (
     "Each reported cost is worked out from LiteLLM's price list, applied to the tokens the responses reported."
 )
@@ -279,7 +280,11 @@ def describe_comparison(costs: dict[str, float], comparison: dict) -> list[str]:
         describe_part(kind, estimate[kind] if estimate else None, comparison["usage"][kind], costs[kind])
         for kind in PART_NAMES
     ]
-    return [heading, *parts, describe_total(costs, comparison), BILLED_NOTE, PRICE_LIST_NOTE]
+    # The estimate counts nothing for local models only: every OpenAI model the app offers has a price.
+    local = estimate is not None and all(estimate[kind]["cost"] == 0 for kind in PART_NAMES)
+    free = local and not any(costs.values()) and any(usage["calls"] for usage in comparison["usage"].values())
+    billed = NOTHING_BILLED_NOTE if free else BILLED_NOTE
+    return [heading, *parts, describe_total(costs, comparison), billed, PRICE_LIST_NOTE]
 
 
 def format_comparison(costs: dict[str, float], comparison: dict) -> str:

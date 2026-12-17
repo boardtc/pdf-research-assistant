@@ -94,7 +94,7 @@ def test_describe_preview_gives_the_counts_and_names_a_few_pdfs():
     lines = scope_change.describe_preview(preview)
 
     assert lines == [
-        "2 PDFs would be added to the index and read, which costs money: `c.pdf`, `d.pdf`",
+        "2 PDFs would be added to the index and read, which costs money with OpenAI's models: `c.pdf`, `d.pdf`",
         "1 PDF would be removed from the index: `a.pdf`",
         "1 PDF coming into scope is already in the index and costs nothing: `e.pdf`",
     ]

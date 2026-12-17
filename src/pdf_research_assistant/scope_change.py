@@ -91,8 +91,8 @@ def describe_preview(preview: dict[str, list[str]]) -> list[str]:
     lines = []
     if preview["added"]:
         lines.append(
-            f"{_count(len(preview['added']))} would be added to the index and read, which costs money: "
-            f"{_names(preview['added'])}"
+            f"{_count(len(preview['added']))} would be added to the index and read, which costs money with "
+            f"OpenAI's models: {_names(preview['added'])}"
         )
     if preview["removed"]:
         lines.append(f"{_count(len(preview['removed']))} would be removed from the index: {_names(preview['removed'])}")

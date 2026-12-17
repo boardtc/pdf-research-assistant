@@ -327,3 +327,21 @@ def test_describe_crash_says_what_was_saved_and_where(client, workspace_tmp_path
 
 def test_describe_crash_puts_the_folder_in_code_formatting_for_markdown(client):
     assert f"saved in `{RUN_DIR}`. See" in client.describe_crash(RUN_DIR, markdown=True)
+
+
+def test_describe_plan_gives_no_cost_or_time_for_a_local_model(client):
+    lines = client.describe_plan(_plan(local=True, cost_usd=None, chunk_count=120))
+
+    assert "Estimated cost: none, as the model runs on your computer" in lines
+    assert (
+        "Estimated time: not known, as it depends on your computer and the model. "
+        "The model is asked about each of the 120 chunks" in lines
+    )
+    assert not any("minute" in line for line in lines)
+
+
+@pytest.mark.parametrize("local, effect", [(False, "which cost more and slow the run."), (True, "which slow the run.")])
+def test_describe_plan_says_pictures_cost_more_only_with_openai(client, local, effect):
+    lines = client.describe_plan(_plan(local=local, picture_count=3))
+
+    assert any(line.endswith(effect) for line in lines)

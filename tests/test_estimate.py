@@ -524,7 +524,45 @@ def test_summarize_says_when_the_cost_is_unknown():
 def test_summarize_says_a_local_model_has_no_cost():
     summary = estimate.summarize(_estimate(cost_usd=None, local=True))
 
-    assert summary == "roughly no cost for the answer model, under half a minute"
+    assert summary == "no cost for the answer model; the time depends on your computer"
+
+
+def test_summarize_says_there_is_no_api_cost_when_the_embedding_model_is_local_too():
+    summary = estimate.summarize(_estimate(cost_usd=None, local=True, local_embedding=True))
+
+    assert summary == "no API cost; the time depends on your computer"
+
+
+def test_a_local_model_is_never_given_a_label_based_on_openai_s_speed():
+    for seconds in (1, 25, 1000):
+        assert estimate.label_for(_estimate(cost_usd=None, local=True, seconds=seconds)) == estimate.LOCAL
+
+
+def test_estimate_question_reads_from_the_settings_whether_the_embedding_model_is_local():
+    from pdf_research_assistant import settings_groups
+
+    settings = _paperqa_settings()
+    assert estimate.estimate_question(settings, local=True).local_embedding is False
+
+    settings_groups.get_setting("embedding").write(
+        settings, {"provider": "ollama", "address": "http://localhost:11434", "model": "embedder"}
+    )
+    assert estimate.estimate_question(settings, local=True).local_embedding is True
+
+
+def test_estimate_question_counts_the_calls_to_the_model():
+    settings = _paperqa_settings()
+    planned = estimate.AGENT_CALLS + estimate.EVIDENCE_ROUNDS * settings.answer.evidence_k + 1
+    assert estimate.estimate_question(settings).model_calls == planned
+
+    settings.prompts.pre = "List the terms in {question}"
+    assert estimate.estimate_question(settings).model_calls == planned + 1
+
+    settings.prompts.pre = None
+    settings.agent.agent_type = "fake"
+    assert estimate.estimate_question(settings).model_calls == (
+        estimate.FIXED_STEPS_CALLS + settings.answer.evidence_k + 1
+    )
 
 
 def test_describe_estimate_explains_what_is_counted():
@@ -597,15 +635,29 @@ def test_describe_estimate_says_when_the_cost_is_unknown():
 
 
 def test_describe_estimate_explains_a_local_model():
-    lines = estimate.describe_estimate(replace(_estimate(), cost_usd=None, local=True))
+    lines = estimate.describe_estimate(replace(_estimate(), cost_usd=None, local=True, model_calls=39))
 
     assert lines[1] == estimate.LOCAL_COST_NOTE
     assert lines[2] == (
-        f"Time: under half a minute. {estimate.START_NOTE} {estimate.EVIDENCE_ROUNDS_NOTE} {estimate.LOCAL_TIME_NOTE}"
+        "Time: not estimated, because it depends on your computer and the model. Expect about 39 requests to the "
+        f"model. {estimate.EVIDENCE_ROUNDS_NOTE}"
+    )
+    assert not any("minute" in line and line.startswith("Time") for line in lines)
+    assert estimate.ROUGH_NOTE not in lines
+
+
+def test_describe_estimate_says_there_is_no_api_cost_when_every_model_is_local():
+    lines = estimate.describe_estimate(
+        replace(_estimate(), cost_usd=None, local=True, local_embedding=True, fixed_steps=True, model_calls=13)
     )
 
+    assert lines[1] == estimate.NO_API_COST_NOTE
+    assert lines[2].endswith("Expect about 13 requests to the model.")
 
-@pytest.mark.parametrize("label", [estimate.FAST, estimate.BALANCED, estimate.SLOWER, estimate.HIGHER_COST])
+
+@pytest.mark.parametrize(
+    "label", [estimate.FAST, estimate.BALANCED, estimate.SLOWER, estimate.HIGHER_COST, estimate.LOCAL]
+)
 def test_badge_colours_every_label(label):
     assert estimate.badge(label) == f":{estimate.BADGE_COLOURS[label]}-badge[{label}]"
 

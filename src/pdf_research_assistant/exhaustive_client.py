@@ -68,8 +68,16 @@ def describe_plan(plan: dict) -> list[str]:
     if plan.get("picture_count"):
         lines.append(
             f"Pictures sent with the passages: {plan['picture_count']}. The index was built with images and"
-            " tables, so each passage goes with the pictures from its pages, which cost more and slow the run."
+            " tables, so each passage goes with the pictures from its pages, which"
+            f"{'' if plan.get('local') else ' cost more and'} slow the run."
         )
+    if plan.get("local"):
+        lines.append("Estimated cost: none, as the model runs on your computer")
+        lines.append(
+            "Estimated time: not known, as it depends on your computer and the model. "
+            f"The model is asked about each of the {plan['chunk_count']} chunks"
+        )
+        return lines
     cost = plan["cost_usd"]
     if cost:
         low, high, typical = (format_usd(cost[label]) for label in ("low", "high", "typical"))

@@ -20,6 +20,9 @@ page load without reading the index:
   `reader_config["dpi"]`. How many a passage has is a guess, since counting them means reading the index.
 
 The figures are deliberately rough. They become a label and plain-word ranges, never exact amounts.
+
+The times were measured with OpenAI's models. How fast a local model runs depends on the computer and the model, so
+for one the page gives the number of requests instead of a time, and a label of its own.
 """
 
 import math
@@ -29,6 +32,8 @@ from dataclasses import dataclass
 import limits
 import litellm
 from paperqa.settings import MultimodalOptions
+
+from pdf_research_assistant import local_llm
 
 # Median measured for gpt-4o-mini writing 200-word summaries (about 160 output tokens) in an early speed test.
 # Exhaustive search's own estimate uses it; questions use the call times below.
@@ -112,6 +117,7 @@ FAST = "Fast"
 BALANCED = "Balanced"
 SLOWER = "Slower"
 HIGHER_COST = "Higher cost"
+LOCAL = "Local model"
 # Chosen so PaperQA's defaults with gpt-4o-mini come out Balanced (about 25 seconds), the Fast preset (5
 # passages, short answers, fixed steps, about 10 seconds) Fast, Low limits Slower, and 30 passages Higher cost.
 FAST_SECONDS = 15
@@ -119,7 +125,7 @@ FAST_COST_USD = 0.004
 SLOWER_SECONDS = 45
 HIGHER_COST_USD = 0.008
 
-BADGE_COLOURS = {FAST: "green", BALANCED: "blue", SLOWER: "orange", HIGHER_COST: "orange"}
+BADGE_COLOURS = {FAST: "green", BALANCED: "blue", SLOWER: "orange", HIGHER_COST: "orange", LOCAL: "gray"}
 ROUGH_NOTE = (
     "A rough guide, not a quote: the real figures depend on the question, on how much the model writes, "
     "and on how many searches PaperQA decides to make. A question that needs many searches can take a "
@@ -129,7 +135,11 @@ LOCAL_COST_NOTE = (
     "Cost: none for the answer model, which runs on your computer. Finding passages still uses OpenAI "
     "embeddings, which cost very little."
 )
-LOCAL_TIME_NOTE = "The time is based on OpenAI's speed; a local model may be much slower."
+NO_API_COST_NOTE = "Cost: no API cost, because every model the question uses runs on your computer."
+LOCAL_ROUGH_NOTE = (
+    "The number of requests is a rough guide: the real one depends on the question and on how many searches "
+    "PaperQA decides to make."
+)
 PRE_PROMPT_NOTE = (
     "A before-answer prompt is set, so the answer model is called once more, before it writes the answer."
 )
@@ -149,9 +159,14 @@ class Estimate:
     output_tokens: int
     # None when the price is not known, such as for a local model.
     cost_usd: float | None
+    # Worked out from OpenAI's speed, so it means nothing for a local model and is not shown for one.
     seconds: float
     model: str
     local: bool = False
+    # Whether the question is also turned into numbers by a local model.
+    local_embedding: bool = False
+    # Requests sent to the answer model in all, the passages read again in each round included.
+    model_calls: int = 0
     # Pictures sent with all the passages together, and whether each is a whole page.
     pictures: int = 0
     whole_page: bool = False
@@ -336,6 +351,8 @@ def estimate_question(settings: object, local: bool = False) -> Estimate:
         seconds=seconds,
         model=settings.llm,
         local=local,
+        local_embedding=local_llm.is_local(settings.embedding_config),
+        model_calls=evidence_rounds * passages + agent_calls + 1 + int(pre_prompt),
         pictures=round(pictures),
         whole_page=bool(pictures) and settings.parsing.reader_config.get("full_page", False),
         pre_prompt=pre_prompt,
@@ -345,6 +362,8 @@ def estimate_question(settings: object, local: bool = False) -> Estimate:
 
 def label_for(estimate: Estimate) -> str:
     """Return a one-word sense of the question's size. Without a known cost, only the time counts."""
+    if estimate.local:
+        return LOCAL
     cost = estimate.cost_usd
     if cost is not None and cost >= HIGHER_COST_USD:
         return HIGHER_COST
@@ -377,8 +396,9 @@ def describe_time(seconds: float) -> str:
 def summarize(estimate: Estimate) -> str:
     """Return the estimate's rough cost and time in a few words."""
     if estimate.local:
-        cost = "no cost for the answer model"
-    elif estimate.cost_usd is None:
+        cost = "no API cost" if estimate.local_embedding else "no cost for the answer model"
+        return f"{cost}; the time depends on your computer"
+    if estimate.cost_usd is None:
         cost = "cost not known"
     else:
         cost = describe_cost(estimate.cost_usd)
@@ -410,18 +430,22 @@ def describe_estimate(estimate: Estimate) -> list[str]:
             f"{estimate.pictures} pictures in all, guessed from a typical page. {PICTURE_NOTE}"
         )
     if estimate.local:
-        lines.append(LOCAL_COST_NOTE)
+        lines.append(NO_API_COST_NOTE if estimate.local_embedding else LOCAL_COST_NOTE)
     elif estimate.cost_usd is None:
         lines.append(f"Cost: not known for {estimate.model}.")
     else:
         lines.append(f"Cost: {describe_cost(estimate.cost_usd)}.")
-    time_line = f"Time: {describe_time(estimate.seconds)}. {START_NOTE}"
+    if estimate.local:
+        time_line = (
+            "Time: not estimated, because it depends on your computer and the model. Expect about "
+            f"{estimate.model_calls} requests to the model."
+        )
+    else:
+        time_line = f"Time: {describe_time(estimate.seconds)}. {START_NOTE}"
     if not estimate.fixed_steps:
         time_line += f" {EVIDENCE_ROUNDS_NOTE}"
-    if estimate.local:
-        time_line += f" {LOCAL_TIME_NOTE}"
     lines.append(time_line)
-    lines.append(ROUGH_NOTE)
+    lines.append(LOCAL_ROUGH_NOTE if estimate.local else ROUGH_NOTE)
     return lines
 
 

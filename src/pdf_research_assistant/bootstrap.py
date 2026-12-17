@@ -425,6 +425,7 @@ def build_settings(library: libraries.Library | None = None) -> Settings:
     # A rate profile saved in the sidebar replaces this one when saved_settings.apply runs.
     rate_profiles.apply_profile(settings, rate_profiles.DEFAULT_PROFILE)
     saved_settings.apply(settings)
+    local_llm.fit_context(settings)
     # Last, because the name follows the index settings too. PaperQA's own name would change with the PDF folder.
     folder = index_folders.find_folder(settings, index_record.load_from(index_dir))
     settings.agent.index.name = index_folders.index_name(settings, folder)

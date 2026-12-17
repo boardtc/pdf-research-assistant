@@ -7,8 +7,8 @@ It has up to three parts:
 - "answer": the saved answer settings (quality preset, sources, answer length, template, grounding and
   before-answer prompt). Always included. A setting with no saved choice uses PaperQA's default, so picking
   the preset forgets any choice saved for it since.
-- "index": the saved library and index settings. Optional, because changing them means indexing the PDFs
-  again.
+- "index": the saved library and index settings, with the local embedding and picture models when they are set up.
+  Optional, because changing them means indexing the PDFs again.
 - "model": the local LLM connection, or None for OpenAI. Optional.
 
 Speed limits are left out: they follow the OpenAI account, not the research task.
@@ -18,7 +18,9 @@ The presets live in research_presets.json in the project folder, which Git ignor
 Presets can be exported to a presets file and imported from one, to back them up or use them on another
 computer. The file holds the same choices, marked with EXPORT_FORMAT and EXPORT_VERSION, and is checked
 as a whole before any preset in it is saved. It never holds API keys or folder paths; a local model's
-server address is the one detail tied to this computer, and is left out unless asked for.
+server address is the one detail tied to this computer, so local models are left out unless asked for. A local
+embedding or picture model left out this way is marked KEEP, so using the preset keeps the one in use; with no
+value at all it would go back to OpenAI.
 """
 
 import json
@@ -46,13 +48,33 @@ ANSWER_KEYS = tuple(
     for setting in settings_groups.INSTANT_SETTINGS
     if setting.write is not None and setting.key not in LEFT_OUT
 )
-INDEX_KEYS = tuple(setting.key for setting in settings_groups.REINDEX_SETTINGS if setting.write is not None)
+INDEX_KEYS = tuple(
+    setting.key
+    for setting in settings_groups.REINDEX_SETTINGS + settings_groups.PICTURE_SETTINGS
+    if setting.write is not None
+)
+# The index settings that can hold a local model, and the value that leaves the one in use as it is.
+LOCAL_MODEL_KEYS = ("embedding", "enrichment_llm")
+KEEP = "keep"
 PART_KEYS = {ANSWER: ANSWER_KEYS, INDEX: INDEX_KEYS}
+
+
+def _usable(key: str, value: object) -> bool:
+    return (key in LOCAL_MODEL_KEYS and value == KEEP) or settings_groups.usable(key, value)
 
 
 def _pick(values: dict, keys: tuple[str, ...]) -> dict:
     """Return the values for these keys that can be used, in the order the keys are listed."""
-    return {key: values[key] for key in keys if key in values and settings_groups.usable(key, values[key])}
+    return {key: values[key] for key in keys if key in values and _usable(key, values[key])}
+
+
+def _fill_kept(values: dict, saved: dict) -> dict:
+    """Return a preset part's values with the choice in use in place of each KEEP, or none when nothing is saved."""
+    return {
+        key: saved[key] if value == KEEP else value
+        for key, value in values.items()
+        if value != KEEP or key in saved
+    }
 
 
 def _clean_model(config: object) -> dict | None:
@@ -61,7 +83,7 @@ def _clean_model(config: object) -> dict | None:
         return None
     if local_llm.find_field_problems(config):
         raise ValueError("The local model details cannot be used.")
-    return {field: config[field] for field in local_llm.FIELDS}
+    return local_llm.keep_known_fields(config)
 
 
 def make_preset(saved: dict, local_config: dict | None, include_index: bool, include_model: bool) -> dict:
@@ -170,7 +192,7 @@ def delete_preset(name: str, path: Path | None = None) -> bool:
 def matches(preset: dict, saved: dict, local_config: dict | None) -> bool:
     """Return whether every part the preset includes is what is in use now."""
     for part, keys in PART_KEYS.items():
-        if part in preset and preset[part] != _pick(saved, keys):
+        if part in preset and _fill_kept(preset[part], saved) != _pick(saved, keys):
             return False
     return MODEL not in preset or preset[MODEL] == _clean_model(local_config)
 
@@ -181,8 +203,12 @@ def find_active(presets: dict, saved: dict, local_config: dict | None) -> list[s
 
 
 def changes_index(preset: dict, saved: dict) -> bool:
-    """Return whether picking the preset would change the library and index settings in use."""
-    return INDEX in preset and preset[INDEX] != _pick(saved, INDEX_KEYS)
+    """Return whether picking the preset would change the settings an index is built with.
+
+    The picture model is left out, because PaperQA keeps the same index whichever one describes the pictures.
+    """
+    keys = tuple(key for key in INDEX_KEYS if settings_groups.needs_reindex(key))
+    return INDEX in preset and _pick(_fill_kept(preset[INDEX], saved), keys) != _pick(saved, keys)
 
 
 def pick_preset(preset: dict, settings_path: Path | None = None, model_path: Path | None = None) -> None:
@@ -194,7 +220,8 @@ def pick_preset(preset: dict, settings_path: Path | None = None, model_path: Pat
     values = saved_settings.load(settings_path)
     for part, keys in PART_KEYS.items():
         if part in preset:
-            values = {key: value for key, value in values.items() if key not in keys} | preset[part]
+            others = {key: value for key, value in values.items() if key not in keys}
+            values = others | _fill_kept(preset[part], values)
     saved_settings.replace_all(values, settings_path)
     if MODEL in preset:
         if preset[MODEL] is None:
@@ -206,9 +233,9 @@ def pick_preset(preset: dict, settings_path: Path | None = None, model_path: Pat
 def export_text(presets: dict, names: list[str], include_model_details: bool) -> str:
     """Return the chosen presets as the text of a presets file, in the order the names are given.
 
-    Without model details, a preset's local model is left out, so the server address on this computer
-    never leaves it and the preset keeps whatever model is in use where it is imported. A preset that
-    uses OpenAI holds no address, so it keeps its model part.
+    Without model details, a preset's local models are left out, so the server addresses on this computer
+    never leave it and the preset keeps whatever models are in use where it is imported. A preset that
+    uses OpenAI holds no address, so it keeps its models.
     """
     chosen = {}
     for name in names:
@@ -217,6 +244,8 @@ def export_text(presets: dict, names: list[str], include_model_details: bool) ->
         preset = dict(presets[name])
         if not include_model_details and preset.get(MODEL) is not None:
             del preset[MODEL]
+        if not include_model_details and INDEX in preset:
+            preset[INDEX] = {key: KEEP if isinstance(value, dict) else value for key, value in preset[INDEX].items()}
         chosen[name] = preset
     content = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION, "presets": chosen}
     return json.dumps(content, indent=2, ensure_ascii=False) + "\n"
@@ -224,7 +253,12 @@ def export_text(presets: dict, names: list[str], include_model_details: bool) ->
 
 def has_model_details(presets: dict, names: list[str]) -> bool:
     """Return whether any of the chosen presets holds a local model, whose address belongs to this computer."""
-    return any(presets[name].get(MODEL) is not None for name in names if name in presets)
+    return any(
+        presets[name].get(MODEL) is not None
+        or any(isinstance(value, dict) for value in presets[name].get(INDEX, {}).values())
+        for name in names
+        if name in presets
+    )
 
 
 def _check_part(name: str, part: str, values: dict, problems: list[str]) -> dict:
@@ -233,7 +267,7 @@ def _check_part(name: str, part: str, values: dict, problems: list[str]) -> dict
     for key, value in values.items():
         if key not in keys:
             problems.append(f"“{name}”: “{key}” is not a setting a preset can hold.")
-        elif not settings_groups.usable(key, value):
+        elif not _usable(key, value):
             problems.append(f"“{name}”: the value for {settings_groups.get_setting(key).label} cannot be used.")
     return dict(values)
 
@@ -342,12 +376,14 @@ def describe_model(config: dict | None) -> str:
     """Return the answer model a preset uses, in a few words."""
     if config is None:
         return "OpenAI"
-    return f"{config['model']} ({local_llm.PROVIDERS[config['provider']]['label']} at {config['address']})"
+    return local_llm.describe_model(config)
 
 
 def describe_choice(key: str, value: object) -> str:
     """Return one Markdown line for a saved choice, using the name the sidebar shows for it where there is one."""
     setting = settings_groups.get_setting(key)
+    if value == KEEP and key in LOCAL_MODEL_KEYS:
+        return f"{setting.label}: not included, so it stays as it is."
     check = setting.check
     name = check.name_for(value) if isinstance(check, settings_groups.OneOf) else None
     # An empty before-answer prompt is saved as "" and means it is off.

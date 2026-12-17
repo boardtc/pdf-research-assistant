@@ -7,6 +7,7 @@ import subprocess
 import traceback
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from pdf_research_assistant import (
     index_record,
     libraries,
     local_llm,
+    openai_use,
     prompt_hooks,
     quality_presets,
     query_client,
@@ -75,16 +77,19 @@ MARKDOWN_SPECIAL_CHARACTERS = set("\\`*_{}[]()<>#+-.!|~:$")
 REINDEX_SETTINGS_TITLE = "Needs an index rebuild"
 REINDEX_SETTINGS_NOTE = (
     "These decide how your PDFs are read and stored in the index. Changing any of them means the app has to "
-    "index every PDF again, which can take a long time and costs money for embeddings. Nothing changes until "
-    "you click **Save index settings**. The ones without a control are fixed in `.env` or in the app itself."
+    "index every PDF again, which can take a long time and costs money unless your models are local. Nothing "
+    "changes until you click **Save index settings**. The ones without a control are fixed in `.env` or in the "
+    "app itself."
 )
 REBUILD_BADGE = ":orange-badge[Needs rebuild]"
 INDEX_CHANGES_NOTE = (
-    "To keep using that index, put these settings back as they were, under **Library and index settings** in "
-    "the sidebar. Otherwise the app has to index every PDF again with the new settings, which can take a long "
-    "time and may cost money for embeddings. Click **Rebuild the index** below to start that."
+    "To keep using that index, put these settings back as they were, in the sidebar. Otherwise the app has to "
+    "index every PDF again with the new settings, which can take a long time and may cost money for embeddings. "
+    "Click **Rebuild the index** below to start that."
 )
 INDEX_SETTING_KEYS = [setting.key for setting in settings_groups.REINDEX_SETTINGS if setting.write is not None]
+# A local picture model belongs with them when they go back to the defaults, though changing it needs no rebuild.
+INDEX_RESET_KEYS = INDEX_SETTING_KEYS + [setting.key for setting in settings_groups.PICTURE_SETTINGS]
 INDEX_SETTINGS_SAVE_LABEL = "Save index settings"
 INDEX_SETTINGS_RESET_LABEL = "Go back to the default index settings"
 INDEX_SETTINGS_SAVED_NOTICE = (
@@ -94,8 +99,9 @@ INDEX_SETTINGS_SAVED_NOTICE = (
 SCOPE_SETTINGS_PANEL = "Which PDFs are searched"
 SCOPE_SETTINGS_NOTE = (
     "These do not start a new index. They change which PDFs the index you are using holds, once you click "
-    "**Rebuild the index**: it adds the PDFs that came into scope, which costs money, and removes the ones that "
-    "left. Until then questions search the index as it is. You are shown how many before anything is saved."
+    "**Rebuild the index**: it adds the PDFs that came into scope, which costs money unless your models are "
+    "local, and removes the ones that left. Until then questions search the index as it is. You "
+    "are shown how many before anything is saved."
 )
 SCOPE_SETTINGS_SAVE_LABEL = "Save scope"
 SCOPE_CONFIRM_LABEL = "Save the new scope"
@@ -116,6 +122,7 @@ REBUILD_HELP = (
     "to confirm before anything starts."
 )
 REBUILD_CONFIRM_LABEL = "Start paid rebuild"
+REBUILD_CONFIRM_FREE_LABEL = "Start rebuild"
 REBUILD_TIME_NOTE = (
     "A large library can take hours. Questions are switched off until the rebuild finishes, and it carries on "
     "if you close this page."
@@ -251,8 +258,8 @@ RESEARCH_PRESET_NAME_HELP = (
 )
 RESEARCH_PRESET_INDEX_LABEL = "Include the library and index settings"
 RESEARCH_PRESET_INDEX_HELP = (
-    "Using the preset then also puts back the chunk size, overlap, embedding model and images and tables "
-    "settings. If they differ from the ones in use, the PDFs must be indexed again."
+    "Using the preset then also puts back the chunk size, overlap, embedding model, images and tables and "
+    "picture model settings. If they differ from the ones in use, the PDFs must be indexed again."
 )
 RESEARCH_PRESET_MODEL_LABEL = "Include the answer model"
 RESEARCH_PRESET_MODEL_HELP = (
@@ -270,9 +277,9 @@ RESEARCH_PRESET_EXPORT_TITLE = "**Export**"
 RESEARCH_PRESET_EXPORT_PICK_LABEL = "Presets to export"
 RESEARCH_PRESET_EXPORT_MODEL_LABEL = "Include local model addresses"
 RESEARCH_PRESET_EXPORT_MODEL_HELP = (
-    "Some of these presets switch answers to a local model. Its server address, such as "
-    "http://localhost:11434, usually only works on this computer. Leave this off and those presets keep "
-    "whatever answer model is in use where they are imported."
+    "Some of these presets use a local model to write answers, find passages or describe pictures. Its server "
+    "address, such as http://localhost:11434, usually only works on this computer. Leave this off and those "
+    "presets keep whatever model is in use for that where they are imported."
 )
 RESEARCH_PRESET_EXPORT_LABEL = "Export presets"
 RESEARCH_PRESET_EXPORT_FILE_NAME = "research-presets.json"
@@ -283,7 +290,7 @@ RESEARCH_PRESET_IMPORT_FILE_HELP = "A file made with Export presets. Nothing is 
 RESEARCH_PRESET_IMPORT_REFUSED_NOTE = "This file cannot be imported, so nothing was saved:"
 RESEARCH_PRESET_IMPORT_REPLACE_LABEL = "Replace saved presets with the same name"
 RESEARCH_PRESET_IMPORT_MODEL_NOTE = (
-    "Using {count} of these presets switches answers to a local model at the address it holds. Check that "
+    "Using {count} of these presets switches to a local model at the address it holds. Check that "
     "address works on this computer."
 )
 RESEARCH_PRESET_IMPORT_LABEL = "Import presets"
@@ -359,6 +366,12 @@ EXHAUSTIVE_ESTIMATE_NOTE = (
     "Exhaustive search reads every passage in scope, so it costs and takes far more than a question. "
     "After you ask, it shows its own estimate and waits for you to confirm."
 )
+EXHAUSTIVE_LOCAL_ESTIMATE_NOTE = (
+    "Exhaustive search reads every passage in scope, so it takes far longer than a question. After you ask, it "
+    "shows how many passages there are and waits for you to confirm."
+)
+EXHAUSTIVE_RUN_LABEL = "Run paid search"
+EXHAUSTIVE_RUN_FREE_LABEL = "Run search"
 LOCAL_LLM_GUIDE = (
     "Use a model running on your own computer to write answers, instead of OpenAI.\n\n"
     "1. Install and start [Ollama](https://ollama.com), or another local server such as LM Studio.\n"
@@ -368,8 +381,9 @@ LOCAL_LLM_GUIDE = (
     "**How this differs from OpenAI**\n\n"
     "- The local model takes over every model step in PaperQA: it reads each passage, writes the answer "
     "and plans the searches.\n"
-    "- Finding passages in your papers still uses OpenAI embeddings, so the OpenAI key is still needed "
-    "and your index is not rebuilt.\n"
+    "- Your index is not rebuilt, because finding passages still uses OpenAI embeddings. To send nothing to "
+    "OpenAI, and need no OpenAI key, set up a **Local embedding model** too, further down the sidebar. The line "
+    "above the question box always says what is sent.\n"
     "- The answer model has no cost, so the **Next question** estimate gives no cost figure for it.\n"
     "- Local models are usually slower than OpenAI, and small ones may give weaker answers or lose track "
     "of PaperQA's instructions.\n"
@@ -381,8 +395,10 @@ LOCAL_LLM_GUIDE = (
     "- Other small models lose their way when they plan their own searches: the answer says there are no "
     "papers, or no answer is written. If that happens, choose the **Fast** quality preset, which runs "
     "PaperQA's steps in a fixed order. Some models do worse with Fast.\n"
-    "- Some models think before every reply, which can make each passage many times slower. You can often "
-    "turn this off on the model server or in the model's chat template.\n"
+    "- Some models think before every reply, which can make each passage many times slower. Tick **Turn off "
+    "thinking** to turn this off. A few models ignore it and need it turned off on the model server.\n"
+    "- The app asks Ollama for enough context for your passages. On any other server, set the model's context "
+    "length yourself: at least 8,192 tokens, and more with a larger **Chunk size**.\n"
     "- PaperQA stops searching after 500 seconds and answers from what it has, so a slow model may give a "
     "weaker answer.\n"
     "- Keep **Images and tables** off for models that only read text."
@@ -413,6 +429,89 @@ LOCAL_LLM_SAVE_HELP = (
     "exhaustive search then use this model for answers. Your index is not rebuilt."
 )
 LOCAL_LLM_CLEAR_HELP = "Forgets the local model details, so answers come from OpenAI again."
+THINKING_OFF_LABEL = "Turn off thinking"
+THINKING_OFF_HELP = (
+    "Asks the model to reply at once instead of thinking first, which can be many times faster. Only for models "
+    "that think before they reply. Leave it off for any other model: most servers ignore it, but one may refuse it."
+)
+LOCAL_CHECK_SPINNER = "Asking the model. The first time can take a minute while it loads..."
+LOCAL_SAVE_HELP = "Checks the model again and, if it works, saves these details."
+
+
+@dataclass(frozen=True)
+class LocalIndexModel:
+    """The words and the check for a local model used while indexing, which is saved under a setting's key."""
+
+    title: str
+    guide: str
+    model_help: str
+    check_help: str
+    clear_help: str
+    saved_notice: str
+    cleared_notice: str
+    # Takes the details typed and the PaperQA settings, and returns whether they work and a message.
+    check: Callable[[dict, object], tuple[bool, str]]
+    offer_thinking: bool = False
+
+
+LOCAL_INDEX_MODELS = {
+    "embedding": LocalIndexModel(
+        title="Local embedding model",
+        guide=(
+            "Use a model on your own computer to make your PDFs searchable and to find passages, instead of "
+            "sending their text to OpenAI.\n\n"
+            "1. Install and start [Ollama](https://ollama.com), or another local server.\n"
+            "2. Download an embedding model, for example `ollama pull qwen3-embedding:0.6b`.\n"
+            "3. Fill in the details and click **Check embedding model**.\n"
+            "4. Click **Use this embedding model**, then **Rebuild the index**.\n\n"
+            "PaperQA keeps a separate index for each embedding model, so your PDFs have to be indexed once with "
+            "this one. The index you have now is kept, and switching back needs no rebuild. Indexing costs nothing "
+            "but can take hours for a large library on a computer without a graphics card."
+        ),
+        model_help=(
+            "The embedding model's name exactly as your server lists it, for example `qwen3-embedding:0.6b`. With "
+            "Ollama, run `ollama list` to see your models. It must be made for embeddings: the model that writes "
+            "answers usually is not."
+        ),
+        check_help=(
+            "Asks the server whether it has the model, then has it embed a made-up passage as long as yours, to make "
+            "sure it can read a whole one. Nothing is saved and none of your text is sent."
+        ),
+        clear_help=(
+            "Forgets the local embedding model, so your PDFs' text goes to OpenAI's `text-embedding-3-small` again. "
+            "Both indexes are kept."
+        ),
+        saved_notice=(
+            "Passages will now be found with this local model. If your PDFs are not indexed with it yet, click "
+            "**Rebuild the index**. The index you had is kept."
+        ),
+        cleared_notice="Passages will now be found with OpenAI again. The index built with the local model is kept.",
+        check=lambda config, settings: local_llm.check_embedding(config, settings.parsing.reader_config["chunk_chars"]),
+    ),
+    "enrichment_llm": LocalIndexModel(
+        title="Local picture model",
+        guide=(
+            "Use a model on your own computer to describe images and tables while indexing, instead of sending "
+            "them to OpenAI. It is only used when **Images and tables** is on with enrichment.\n\n"
+            "The model must read images as well as text. The index is kept: PDFs already in it keep their "
+            "descriptions, and PDFs indexed from now on get theirs from this model. When you ask a question, "
+            "pictures go to the model that writes the answers, so that one must read images too."
+        ),
+        model_help=(
+            "The model's name exactly as your server lists it. It must read images: Ollama marks these models with "
+            "**vision** on its website and in `ollama show`."
+        ),
+        check_help=(
+            "Asks the server whether it has the model and whether it reads pictures. Nothing is saved and none of "
+            "your pictures is sent."
+        ),
+        clear_help="Forgets the local picture model, so pictures that are described go to OpenAI again.",
+        saved_notice="Pictures will now be described by this local model.",
+        cleared_notice="Pictures that are described will now go to OpenAI again.",
+        check=lambda config, _settings: local_llm.check_pictures(config),
+        offer_thinking=True,
+    ),
+}
 
 
 # Shown in place of an answer when there is no index to search. The second is for a page that offers no rebuild,
@@ -875,7 +974,8 @@ def render_exhaustive_pending(pending: dict, app_state: dict) -> None:
                 st.session_state.exhaustive_pending = None
                 st.rerun()
             return
-        if st.button("Run paid search", key="confirm_exhaustive"):
+        label = EXHAUSTIVE_RUN_FREE_LABEL if plan.get("local") else EXHAUSTIVE_RUN_LABEL
+        if st.button(label, key="confirm_exhaustive"):
             start_exhaustive_run(pending, app_state)
             return
         if st.button("Cancel", key="cancel_exhaustive"):
@@ -1252,9 +1352,10 @@ def render_rebuild_pending(settings, active_index_dir: Path, manifest_count: int
         estimate,
         index_names.get_name(active_index_dir),
     )
+    plan.append(openai_use.describe_rebuild(settings))
     st.markdown("\n".join(f"- {line}" for line in plan))
     render_identical_pdfs(estimate.identical, paper_list=bool(bootstrap.get_allowed_paths()))
-    if st.button(REBUILD_CONFIRM_LABEL, key="rebuild_confirm"):
+    if st.button(REBUILD_CONFIRM_LABEL if estimate.paid else REBUILD_CONFIRM_FREE_LABEL, key="rebuild_confirm"):
         rebuild_client.start(active_index_dir, pdf_count)
         end_rebuild_pending()
         st.rerun()
@@ -1851,10 +1952,10 @@ def save_index_settings(chosen: dict, settings) -> None:
 def render_index_settings_reset() -> None:
     """Offer to remove every saved index setting, once at least one is saved."""
     saved = saved_settings.load()
-    if any(key in saved for key in INDEX_SETTING_KEYS) and st.button(
+    if any(key in saved for key in INDEX_RESET_KEYS) and st.button(
         INDEX_SETTINGS_RESET_LABEL, key="index_settings_reset"
     ):
-        saved_settings.forget(INDEX_SETTING_KEYS)
+        saved_settings.forget(INDEX_RESET_KEYS)
         # The browser keeps the old values in controls it has already drawn, so draw new ones.
         st.session_state.index_settings_round = st.session_state.get("index_settings_round", 0) + 1
         st.rerun()
@@ -1896,6 +1997,7 @@ def render_reindex_settings(
                         render_changed_note(setting, changed, index_changes)
                         if setting.key == "multimodal":
                             st.caption(MEDIA_GUIDE)
+                            st.caption(describe_index_model("enrichment_llm", settings))
                 submitted = st.form_submit_button(INDEX_SETTINGS_SAVE_LABEL, disabled=rebuilding)
             if rebuilding:
                 st.caption(REBUILD_LOCKED_NOTE)
@@ -1915,6 +2017,113 @@ def render_reindex_settings(
                     st.markdown(f"{settings_groups.describe_setting(setting, settings)} {REBUILD_BADGE}")
                     st.caption(setting.help)
                     render_changed_note(setting, changed, index_changes)
+
+
+def describe_index_model(key: str, settings) -> str:
+    """Say which model is used for this part of indexing, and whether it is OpenAI's."""
+    setting = settings_groups.get_setting(key)
+    choice = settings_groups.current_choice(setting, settings)
+    if isinstance(choice, dict):
+        job = "Passages are found with" if key == "embedding" else "Pictures are described by"
+        return f"{job} the local model {escape_markdown(local_llm.describe_model(choice))}."
+    if key == "embedding":
+        return f"Passages are found with OpenAI (`{choice}`), which is sent your PDFs' text."
+    if openai_use.describes_pictures(settings):
+        return f"No local picture model is set, so pictures are sent to OpenAI (`{choice}`) to be described."
+    return f"No local picture model is set, so with enrichment pictures would go to OpenAI (`{choice}`)."
+
+
+def redraw_after_model_change(notice_key: str, notice: str) -> None:
+    """Show a notice on the next page, which is drawn at once. The rebuild estimate depends on the models too."""
+    st.session_state[notice_key] = notice
+    st.session_state.pop(REBUILD_ESTIMATE_STATE, None)
+    st.rerun()
+
+
+def redraw_after_index_model_change(notice_key: str, notice: str) -> None:
+    """Do the same after a change of embedding or picture model.
+
+    The index settings form lists the embedding model in use, and the browser keeps the old values in controls it has
+    already drawn, so new ones are drawn.
+    """
+    st.session_state.index_settings_round = st.session_state.get("index_settings_round", 0) + 1
+    redraw_after_model_change(notice_key, notice)
+
+
+def draw_local_model_details(prefix: str, saved: dict | None, model_help: str, offer_thinking: bool) -> dict:
+    """Draw the boxes for a model on a local server, starting at the saved details, and return what is in them."""
+    providers = list(local_llm.PROVIDERS)
+    provider = st.selectbox(
+        "Local server type",
+        providers,
+        index=providers.index(saved["provider"]) if saved else 0,
+        format_func=lambda key: local_llm.PROVIDERS[key]["label"],
+        key=f"{prefix}_provider",
+        help=LOCAL_LLM_PROVIDER_HELP,
+    )
+    # Each server type keeps its own address box, so picking another type shows that type's usual address.
+    saved_address = saved["address"] if saved and saved["provider"] == provider else None
+    address = st.text_input(
+        "Server address",
+        value=saved_address or local_llm.PROVIDERS[provider]["default_address"],
+        key=f"{prefix}_address_{provider}",
+        help=LOCAL_LLM_ADDRESS_HELP,
+    )
+    model = st.text_input("Model name", value=saved["model"] if saved else "", key=f"{prefix}_model", help=model_help)
+    thinking_off = offer_thinking and st.checkbox(
+        THINKING_OFF_LABEL,
+        value=bool(saved and saved.get(local_llm.THINKING_OFF)),
+        key=f"{prefix}_thinking_off",
+        help=THINKING_OFF_HELP,
+    )
+    return local_llm.clean_config(provider, address, model, thinking_off)
+
+
+def render_local_index_model(key: str, settings) -> None:
+    """Show the sidebar panel for checking, saving and removing a local model used while indexing.
+
+    Its details are saved with the other settings, so PaperQA's settings, the index warning and the presets follow
+    them. Nothing can be changed while a rebuild runs, because it is using them.
+    """
+    panel = LOCAL_INDEX_MODELS[key]
+    rebuilding = rebuild_client.get_run() is not None
+    choice = settings_groups.current_choice(settings_groups.get_setting(key), settings)
+    saved = choice if isinstance(choice, dict) else None
+    prefix = f"local_llm_{key}"
+    with st.sidebar, st.expander(panel.title):
+        st.caption(describe_index_model(key, settings))
+        notice = st.session_state.pop(f"{prefix}_notice", None)
+        if notice:
+            st.success(notice)
+        st.markdown(panel.guide)
+        # New boxes after each change, so they start at the details in use.
+        boxes = index_widget_key(prefix)
+        candidate = draw_local_model_details(boxes, saved, panel.model_help, panel.offer_thinking)
+        name = setting_name(key)
+        if st.button(f"Check {name}", key=f"{prefix}_check", help=panel.check_help):
+            with st.spinner(LOCAL_CHECK_SPINNER):
+                ready, message = panel.check(candidate, settings)
+            (st.success if ready else st.error)(message)
+        if st.button(f"Use this {name}", key=f"{prefix}_save", help=LOCAL_SAVE_HELP, disabled=rebuilding):
+            with st.spinner(LOCAL_CHECK_SPINNER):
+                ready, message = panel.check(candidate, settings)
+            if ready:
+                saved_settings.save_value(key, candidate)
+                redraw_after_index_model_change(f"{prefix}_notice", f"{message} {panel.saved_notice}")
+            else:
+                st.error(f"{message} Nothing was changed.")
+        if saved and st.button(
+            f"Use OpenAI as the {name}", key=f"{prefix}_clear", help=panel.clear_help, disabled=rebuilding
+        ):
+            saved_settings.forget([key])
+            redraw_after_index_model_change(f"{prefix}_notice", panel.cleared_notice)
+        if rebuilding:
+            st.caption(REBUILD_LOCKED_NOTE)
+
+
+def setting_name(key: str) -> str:
+    """Return a setting's label as it reads inside a sentence."""
+    return settings_groups.get_setting(key).label.lower()
 
 
 def scope_widget_key(setting_key: str) -> str:
@@ -2283,7 +2492,7 @@ def render_research_preset_import(presets: dict) -> None:
     shown = ", ".join(escape_markdown(name) for name in imported)
     count = len(imported)
     st.markdown(f"The file holds {count} preset{'' if count == 1 else 's'}: {shown}")
-    with_model = sum(1 for preset in imported.values() if preset.get(research_presets.MODEL) is not None)
+    with_model = sum(1 for name in imported if research_presets.has_model_details(imported, [name]))
     if with_model:
         st.caption(RESEARCH_PRESET_IMPORT_MODEL_NOTE.format(count=with_model))
     replace = False
@@ -2423,6 +2632,8 @@ def render_sidebar(
         presets_slot = st.container()
     search_mode, one_off = render_instant_settings(settings)
     render_reindex_settings(settings, index_changes, busy, no_rebuild)
+    for key in LOCAL_INDEX_MODELS:
+        render_local_index_model(key, settings)
     render_scope_settings(settings)
     render_usage(app_state)
     # Last, so it reads the choices every control above has saved during this run.
@@ -2433,33 +2644,13 @@ def render_sidebar(
 def render_local_llm_setup() -> None:
     """Show the sidebar panel for checking, saving and removing local LLM settings."""
     saved = local_llm.load_config()
-    providers = list(local_llm.PROVIDERS)
     with st.sidebar, st.expander("Local LLM setup"):
         st.caption(local_llm.describe_answer_model(saved, bootstrap.MODEL_NAME))
         notice = st.session_state.pop("local_llm_notice", None)
         if notice:
             st.success(notice)
         st.markdown(LOCAL_LLM_GUIDE)
-        provider = st.selectbox(
-            "Local server type",
-            providers,
-            index=providers.index(saved["provider"]) if saved else 0,
-            format_func=lambda key: local_llm.PROVIDERS[key]["label"],
-            key="local_llm_provider",
-            help=LOCAL_LLM_PROVIDER_HELP,
-        )
-        # Each server type keeps its own address box, so picking another type shows that type's usual address.
-        saved_address = saved["address"] if saved and saved["provider"] == provider else None
-        address = st.text_input(
-            "Server address",
-            value=saved_address or local_llm.PROVIDERS[provider]["default_address"],
-            key=f"local_llm_address_{provider}",
-            help=LOCAL_LLM_ADDRESS_HELP,
-        )
-        model = st.text_input(
-            "Model name", value=saved["model"] if saved else "", key="local_llm_model", help=LOCAL_LLM_MODEL_HELP
-        )
-        candidate = local_llm.clean_config(provider, address, model)
+        candidate = draw_local_model_details("local_llm", saved, LOCAL_LLM_MODEL_HELP, offer_thinking=True)
 
         if st.button("Check connection", key="local_llm_check", help=LOCAL_LLM_CHECK_HELP):
             ready, message = local_llm.check_connection(candidate)
@@ -2468,14 +2659,12 @@ def render_local_llm_setup() -> None:
             ready, message = local_llm.check_connection(candidate)
             if ready:
                 local_llm.save_config(candidate)
-                st.session_state.local_llm_notice = f"{message} Answers will now use this local model."
-                st.rerun()
+                redraw_after_model_change("local_llm_notice", f"{message} Answers will now use this local model.")
             else:
                 st.error(f"{message} Nothing was changed.")
         if saved and st.button("Switch back to OpenAI", key="local_llm_clear", help=LOCAL_LLM_CLEAR_HELP):
             local_llm.clear_config()
-            st.session_state.local_llm_notice = "Answers will now use OpenAI again."
-            st.rerun()
+            redraw_after_model_change("local_llm_notice", "Answers will now use OpenAI again.")
 
 
 def render_history(history: list[dict]) -> None:
@@ -2499,17 +2688,23 @@ def render_estimate(search_mode: str, one_off: dict) -> None:
     The settings are built again here, after the sidebar may have saved a change, with any one-off values
     on top, just as the query process will build them, so the estimate follows every control at once.
     """
+    local = bool(local_llm.load_config())
     if search_mode == EXHAUSTIVE_MODE:
-        st.markdown(f"{ESTIMATE_LABEL} {estimate.badge(estimate.HIGHER_COST)}")
-        st.caption(EXHAUSTIVE_ESTIMATE_NOTE)
+        st.markdown(f"{ESTIMATE_LABEL} {estimate.badge(estimate.LOCAL if local else estimate.HIGHER_COST)}")
+        st.caption(EXHAUSTIVE_LOCAL_ESTIMATE_NOTE if local else EXHAUSTIVE_ESTIMATE_NOTE)
         return
     settings = bootstrap.build_settings()
     settings_groups.apply_usable(settings, one_off)
-    result = estimate.estimate_question(settings, local=bool(local_llm.load_config()))
+    result = estimate.estimate_question(settings, local=local)
     st.markdown(f"{ESTIMATE_LABEL} {estimate.badge(estimate.label_for(result))} {estimate.summarize(result)}")
     with st.expander(ESTIMATE_DETAILS_TITLE):
         for line in estimate.describe_estimate(result):
             st.caption(line)
+
+
+def render_openai_use(search_mode: str) -> None:
+    """Say whether the next question or rebuild sends anything to OpenAI, from the settings saved by now."""
+    st.caption(openai_use.describe(bootstrap.build_settings(), exhaustive=search_mode == EXHAUSTIVE_MODE))
 
 
 def describe_query_failure(exc: BaseException) -> str:
@@ -2680,6 +2875,7 @@ def main() -> None:
 
     if not busy:
         render_estimate(search_mode, one_off)
+    render_openai_use(search_mode)
     # Style-only HTML takes no room on the page.
     st.html(QUESTION_BOX_STYLE)
     question = st.chat_input("Ask a question about your PDFs...", disabled=busy)

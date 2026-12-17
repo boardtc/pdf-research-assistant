@@ -19,6 +19,7 @@ from pdf_research_assistant import (
     answer_templates,
     grounding_modes,
     index_folders,
+    local_llm,
     prompt_hooks,
     quality_presets,
     rate_profiles,
@@ -64,6 +65,22 @@ class OneOf:
 
 
 @dataclass(frozen=True)
+class ModelChoice(OneOf):
+    """Accepts one of the offered OpenAI models, or the details of a model on a local server (local_llm.py)."""
+
+    def name_for(self, value: object) -> str | None:
+        return local_llm.describe_model(value) if isinstance(value, dict) else super().name_for(value)
+
+    def __call__(self, value: object) -> object:
+        if not isinstance(value, dict):
+            return super().__call__(value)
+        problems = local_llm.find_field_problems(value)
+        if problems:
+            raise ValueError(" ".join(problems))
+        return local_llm.keep_known_fields(value)
+
+
+@dataclass(frozen=True)
 class OnOrOff:
     """Accepts only True or False."""
 
@@ -87,6 +104,17 @@ class Setting:
     check: Callable[[object], object] | None = None
     # Returns the value in use in the form `check` accepts, when `read` returns it another way.
     choice: Callable[[object], object] | None = None
+
+
+def write_embedding(settings: object, value: str | dict) -> None:
+    """Put an embedding model onto a PaperQA Settings object: an OpenAI model's name, or a local model's details."""
+    name, config = local_llm.litellm_embedding(value) if isinstance(value, dict) else (value, None)
+    settings.embedding, settings.embedding_config = name, config
+
+
+def write_picture_model(settings: object, value: dict) -> None:
+    """Put the local model that describes pictures onto a PaperQA Settings object."""
+    settings.parsing.enrichment_llm, settings.parsing.enrichment_llm_config = local_llm.litellm_picture_model(value)
 
 
 # How PaperQA's images-and-tables options are saved. The names match describe_value's text for each.
@@ -329,14 +357,17 @@ REINDEX_SETTINGS = (
         key="embedding",
         label="Embedding model",
         help=(
-            "The OpenAI model that turns text into numbers so passages can be found by meaning. The large "
-            "model can find passages the small one misses, but indexing with it costs about six times as "
-            "much. Also affects questions: each question is turned into numbers by the same model."
+            "The model that turns text into numbers so passages can be found by meaning. Of OpenAI's two, the "
+            "large one can find passages the small one misses, but indexing with it costs about six times as "
+            "much. A model on your own computer costs nothing: set one up under **Local embedding model**. "
+            "Also affects questions: each question is turned into numbers by the same model."
         ),
         needs_reindex=True,
         read=lambda settings: settings.embedding,
-        write=lambda settings, value: setattr(settings, "embedding", value),
-        check=OneOf(tuple((model, model) for model in ("text-embedding-3-small", "text-embedding-3-large"))),
+        write=write_embedding,
+        check=ModelChoice(tuple((model, model) for model in ("text-embedding-3-small", "text-embedding-3-large"))),
+        choice=lambda settings: local_llm.read_config(settings.embedding, settings.embedding_config)
+        or settings.embedding,
     ),
     Setting(
         key="parse_pdf",
@@ -396,7 +427,8 @@ REINDEX_SETTINGS = (
         help=(
             "Whether images and tables are taken from the PDFs as well as text. Enrichment means a model "
             "writes a description of each image and table while indexing, so a search can find them; that "
-            "is an extra paid model call for every one. Without enrichment they are stored but only found "
+            "is an extra model call for every one, which OpenAI charges for unless a **Local picture model** is "
+            "set up. Without enrichment they are stored but only found "
             "through the text around them. Also affects questions: the pictures are sent to the model "
             "with their passages, which costs more."
         ),
@@ -405,6 +437,27 @@ REINDEX_SETTINGS = (
         write=write_media_choice,
         check=OneOf(MEDIA_CHOICES),
         choice=read_media_choice,
+    ),
+)
+
+# PaperQA does not put this in the index name either, and no question uses it: it only describes the pictures of PDFs
+# indexed from then on. PaperQA's own choice is an OpenAI model, so only a local one is ever saved.
+PICTURE_SETTINGS = (
+    Setting(
+        key="enrichment_llm",
+        label="Picture model",
+        help=(
+            "The model that describes images and tables while indexing, when **Images and tables** is on with "
+            "enrichment. Changing it keeps the index, and PDFs already in it keep their descriptions."
+        ),
+        needs_reindex=False,
+        read=lambda settings: settings.parsing.enrichment_llm,
+        write=write_picture_model,
+        check=ModelChoice(()),
+        choice=lambda settings: local_llm.read_config(
+            settings.parsing.enrichment_llm, settings.parsing.enrichment_llm_config
+        )
+        or settings.parsing.enrichment_llm,
     ),
 )
 
@@ -419,8 +472,8 @@ SCOPE_SETTINGS = (
         help=(
             "Whether only the PDFs named in the paper list (`manifest.csv`) are searched, or every PDF in the "
             "PDF folder. PaperQA keeps the same index either way, so a change takes effect when you click "
-            "**Rebuild the index**: it indexes the PDFs that came into scope, which costs money, and removes the "
-            "ones that left. Affects indexing and questions, and exhaustive search."
+            "**Rebuild the index**: it indexes the PDFs that came into scope, which costs money with "
+            "OpenAI's models, and removes the ones that left. Affects indexing and questions, and exhaustive search."
         ),
         needs_reindex=False,
         read=lambda settings: settings.agent.index.manifest_file,
@@ -439,8 +492,8 @@ SCOPE_SETTINGS = (
         help=(
             "Whether PDFs in folders inside the PDF folder are searched as well as the ones directly in it. "
             "PaperQA keeps the same index either way, so a change takes effect when you click "
-            "**Rebuild the index**: it indexes the PDFs that came into scope, which costs money, and removes the "
-            "ones that left. Affects indexing and questions, and exhaustive search."
+            "**Rebuild the index**: it indexes the PDFs that came into scope, which costs money with "
+            "OpenAI's models, and removes the ones that left. Affects indexing and questions, and exhaustive search."
         ),
         needs_reindex=False,
         read=lambda settings: settings.agent.index.recurse_subdirectories,
@@ -449,7 +502,7 @@ SCOPE_SETTINGS = (
     ),
 )
 
-SETTINGS = INSTANT_SETTINGS + REINDEX_SETTINGS + SCOPE_SETTINGS
+SETTINGS = INSTANT_SETTINGS + REINDEX_SETTINGS + PICTURE_SETTINGS + SCOPE_SETTINGS
 
 
 def get_setting(key: str) -> Setting:

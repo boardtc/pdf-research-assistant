@@ -9,7 +9,7 @@ Each setting starts with a short list: the PaperQA setting it changes, its value
 - Library and index settings: [Saving them and the changed-settings warning](#library-and-index-settings), [Embedding model](#embedding-model), [Chunk size](#chunk-size), [Chunk overlap](#chunk-overlap), [Images and tables](#images-and-tables), [Whole-page pictures](#whole-page-pictures), [Settings you cannot change](#settings-you-cannot-change)
 - [Libraries](#libraries)
 - Which PDFs are searched: [Paper list](#paper-list), [Search subfolders](#search-subfolders), [Saving the scope](#saving-the-scope)
-- [Local LLM setup](#local-llm-setup)
+- Local models: [Local LLM setup](#local-llm-setup), [Local embedding model](#local-embedding-model), [Local picture model](#local-picture-model), [Speed of local models](#speed-of-local-models), [What is sent to OpenAI](#what-is-sent-to-openai)
 - [Research presets](#research-presets), [Import and export](#import-and-export)
 - Features: [Index name](#index-name), [Rebuild the index](#rebuild-the-index), [The next-question estimate](#the-next-question-estimate), [Answers](#answers), [Search previous answers](#search-previous-answers), [Exhaustive search](#exhaustive-search), [Command line](#command-line)
 
@@ -167,23 +167,23 @@ Open **Library and index settings** in the **Needs an index rebuild** group to c
 
 | Setting | What it changes in PaperQA | Affects |
 | --- | --- | --- |
-| [Embedding model](#embedding-model) | `embedding`: `text-embedding-3-small` (default) or `text-embedding-3-large` | Indexing and questions |
+| [Embedding model](#embedding-model) | `embedding`: `text-embedding-3-small` (default), `text-embedding-3-large` or a [local model](#local-embedding-model) | Indexing and questions |
 | [Chunk size (characters)](#chunk-size) | `parsing.reader_config["chunk_chars"]`, from 2000 to 20000 characters (default 5000) | Indexing and questions |
 | [Chunk overlap (characters)](#chunk-overlap) | `parsing.reader_config["overlap"]`, from 0 to 1750 characters (default 250) | Indexing only |
 | [Whole-page pictures](#whole-page-pictures) | `parsing.reader_config["full_page"]` (default off) | Indexing and questions |
 | [Images and tables](#images-and-tables) | `parsing.multimodal`: off (default), on without enrichment, or on with enrichment | Indexing and questions |
 
-Each control's help says what the setting does and what it costs. Nothing changes until you click **Save index settings**. The choices are saved to `saved_settings.json`, so the command line, `pdf-research-rebuild` and exhaustive search use them too. **Go back to the default index settings** removes them.
+Each control's help says what the setting does and what it costs. Nothing changes until you click **Save index settings**. The choices are saved to `saved_settings.json`, so the command line, `pdf-research-rebuild` and exhaustive search use them too. **Go back to the default index settings** removes them, with any [local embedding model](#local-embedding-model) and [local picture model](#local-picture-model).
 
 When you save a change to one of these settings, the page warns that your settings no longer match the index, and lists each changed setting with its old and new value. To do this, the app writes the rebuild settings of the last index that holds PDFs to `last_index.json` in `INDEX_DIR`, whenever the page loads or `pdf-research-rebuild` finishes. The warning stays until you put the settings back, which brings back the old index, or build an index with the new settings, which **Rebuild the index** does from the page. Changing an answer setting never raises it.
 
 ### Embedding model
 
 - PaperQA setting: `embedding`.
-- Values: `text-embedding-3-small` (default) or `text-embedding-3-large`.
-- Cost and time: indexing with the large model costs about six times as much. Each question is turned into numbers by the same model.
+- Values: `text-embedding-3-small` (default), `text-embedding-3-large`, or a model set up under [Local embedding model](#local-embedding-model), which is listed here while it is in use.
+- Cost and time: indexing with the large model costs about six times as much. A local model costs nothing but is usually slower. Each question is turned into numbers by the same model.
 
-The OpenAI model that turns text into numbers so passages can be found by meaning. The large model can find passages the small one misses.
+The model that turns text into numbers so passages can be found by meaning. The large OpenAI model can find passages the small one misses.
 
 ### Chunk size
 
@@ -205,9 +205,9 @@ How much text neighbouring passages share, so a sentence is not cut off between 
 
 - PaperQA settings: `parsing.multimodal`, and `parsing.enrichment_llm` for enrichment.
 - Values: Off (default), On without enrichment, On with enrichment.
-- Cost and time: indexing is slower, and every question that finds a picture costs more. Enrichment adds a paid model call for every image and table while indexing.
+- Cost and time: indexing is slower, and every question that finds a picture costs more. Enrichment adds a model call for every image and table while indexing, which is paid unless a [local picture model](#local-picture-model) is set.
 
-Turn **Images and tables** on when the answers you need are in charts, diagrams, tables or slides rather than in the text. Leave it off for PDFs that are mostly text: it makes indexing slower and every question that finds a picture cost more, because the pictures are sent to the model with their passages. Enrichment is an extra paid model call (`parsing.enrichment_llm`, `gpt-4o` by default) for every image and table while indexing, so a search can find them by what they show; without it they are found only through the text around them.
+Turn **Images and tables** on when the answers you need are in charts, diagrams, tables or slides rather than in the text. Leave it off for PDFs that are mostly text: it makes indexing slower and every question that finds a picture cost more, because the pictures are sent to the model with their passages. Enrichment is an extra model call (`parsing.enrichment_llm`, OpenAI's `gpt-4o` unless you set a [local picture model](#local-picture-model)) for every image and table while indexing, so a search can find them by what they show; without it they are found only through the text around them. The line under the control says which model describes pictures, and that they go to OpenAI if it is not a local one.
 
 Pictures are drawn at 150 dots per inch (`parsing.reader_config["dpi"]`, set in `bootstrap.PICTURE_DPI`), twice as sharp as PaperQA's default, which leaves the text in a table hard to read. PaperQA does not name an index after this, so it is not a sidebar setting. If a figure cannot be cut out of a page, the app reads that PDF again with whole-page pictures instead of dropping its pictures.
 
@@ -231,7 +231,7 @@ The PDF folder (`PAPER_DIR` in `.env`), the PDF reader and whether the index kee
 
 - PaperQA settings: `agent.index.paper_directory`, `agent.index.manifest_file` and `agent.index.index_directory`.
 - Values: a name, a PDF folder and an optional paper list for each library. The first library is the setup in `.env` (`PAPER_DIR`, `MANIFEST_PATH`), named after its PDF folder.
-- Cost and time: switching costs nothing. A new library's index is empty until you click **Rebuild the index**, which costs money for embeddings.
+- Cost and time: switching costs nothing. A new library's index is empty until you click **Rebuild the index**, which costs money for embeddings with an OpenAI model.
 - Affects indexing, questions, exhaustive search, **Search previous answers** and the command line.
 
 Every PDF in a library's PDF folder and in all of its subfolders, at any depth, is included (unless **Search subfolders** is off), so PDFs can stay spread over as many folders as they are now. A paper list narrows that to the PDFs it names, by their paths under the PDF folder.
@@ -266,7 +266,7 @@ Open **Which PDFs are searched** in the sidebar to choose the scope of the index
 
 - PaperQA setting: `manifest_file`.
 - Values: **Only the PDFs in the paper list** (`manifest.csv`; the default when the file exists) or **All PDFs in the folder**. The control is switched off while there is no paper list.
-- Cost and time: PDFs that come into scope are indexed when you click **Rebuild the index**, which costs money for embeddings.
+- Cost and time: PDFs that come into scope are indexed when you click **Rebuild the index**, which costs money for embeddings with an OpenAI model.
 - Affects indexing, questions and exhaustive search.
 
 When it indexes a PDF, PaperQA takes the PDF's citation from its row in the paper list, word for word, and names the document after it the way it names one after a citation it reads (`Bretag (2020) ...` becomes `Bretag2020`). A PDF whose row has no citation, or that has no row, has its citation read from its first pages by the answer model instead. A PDF already in the index keeps the citation it was indexed with, so changing a citation in the paper list only affects PDFs indexed afterwards.
@@ -282,7 +282,7 @@ A row whose PDF isn't in the PDF folder, because it was moved, renamed or delete
 
 ### Saving the scope
 
-Neither setting is part of PaperQA's index name, so changing one does not start a new index, and the [changed-settings warning](#library-and-index-settings) does not apply. PaperQA keeps the index and brings it into line with the new scope when you click **Rebuild the index**: it indexes the PDFs that came into scope, which costs money for embeddings, and removes the ones that left. Questions search the index as it is, so until that rebuild they still search the PDFs that left the scope and miss the ones that came into it. So these settings have a warning of their own, shown before anything is saved. When you click **Save scope** and the change would add or remove PDFs in an index that already holds some, the page says that it changes the index in use, gives how many PDFs the rebuild would add and remove and names the first few, and saves only when you click **Save the new scope**; **Cancel** saves nothing. PDFs that come into scope but are already in the index are listed separately, because they cost nothing. A change that adds or removes nothing, or one made while the index is empty, is saved at once.
+Neither setting is part of PaperQA's index name, so changing one does not start a new index, and the [changed-settings warning](#library-and-index-settings) does not apply. PaperQA keeps the index and brings it into line with the new scope when you click **Rebuild the index**: it indexes the PDFs that came into scope, which costs money for embeddings with an OpenAI model, and removes the ones that left. Questions search the index as it is, so until that rebuild they still search the PDFs that left the scope and miss the ones that came into it. So these settings have a warning of their own, shown before anything is saved. When you click **Save scope** and the change would add or remove PDFs in an index that already holds some, the page says that it changes the index in use, gives how many PDFs the rebuild would add and remove and names the first few, and saves only when you click **Save the new scope**; **Cancel** saves nothing. PDFs that come into scope but are already in the index are listed separately, because they cost nothing. A change that adds or removes nothing, or one made while the index is empty, is saved at once.
 
 After the scope is saved, the page counts only the PDFs in scope. It warns, and offers **Rebuild the index** on the page, while the PDF folder has PDFs in scope that the index does not list yet, or while the index holds PDFs that are no longer in scope (including PDFs deleted from the folder).
 
@@ -294,15 +294,16 @@ Pointing `MANIFEST_PATH` at a narrower manifest has the same effect: see [Which 
 
 - PaperQA settings: `llm`, `summary_llm` and `agent.agent_llm`, with their model configs, which the app points at your local server.
 - Values: OpenAI's `gpt-4o-mini` (default), or a model on Ollama or another server that speaks the OpenAI API.
-- Cost and time: no cost for the answer model, but each question still pays a fraction of a cent for its OpenAI embedding. Local models are usually slower.
+- Cost and time: no cost for the answer model, but each question still pays a fraction of a cent for its embedding unless that is [local](#local-embedding-model) too. Local models are usually slower.
 
 By default, answers are written by OpenAI's `gpt-4o-mini`. To use a model running on your own computer instead:
 
 1. Install and start [Ollama](https://ollama.com), or another local server that speaks the OpenAI API, such as LM Studio or llama.cpp.
 2. Download a model that supports tool calling, for example `ollama pull llama3.2`.
 3. In the app's sidebar, open **Local LLM setup**, choose the server type, and enter the server address and model name.
-4. Click **Check connection**. The app asks the server which models it has and tells you whether your settings are ready.
-5. Click **Use this local model**. Settings are only saved if the check passes.
+4. Tick **Turn off thinking** if the model [thinks before it replies](#small-or-slow-local-models).
+5. Click **Check connection**. The app asks the server which models it has and tells you whether your settings are ready.
+6. Click **Use this local model**. Settings are only saved if the check passes.
 
 **Switch back to OpenAI** in the same panel removes the saved settings.
 
@@ -313,7 +314,9 @@ The settings are saved in `local_llm.json` in the project folder, which Git igno
 Each request to a local model may take up to 10 minutes (OpenAI's are cut off after 60 seconds), and a failed request is retried up to 3 times. A slow computer can take minutes over one request when several are sent at once, and a shorter limit would cancel them and leave nothing to answer from.
 
 > **Note**
-> Only the model that reads passages and writes answers changes. Finding passages still uses OpenAI embeddings, so `OPENAI_API_KEY` is still needed, each question costs a fraction of a cent for its embedding, and switching does not rebuild your index. Local models are usually slower than OpenAI, and exhaustive search shows no cost estimate for them.
+> This changes only the model that reads passages and citations, plans searches and writes answers, so switching does not rebuild your index. Finding passages still uses OpenAI, and `OPENAI_API_KEY` is still needed, until you set up a [local embedding model](#local-embedding-model) too.
+
+**Context length.** A model reads only as much text at once as its context length allows, and Ollama's default is too short for PaperQA's passages: it cuts the text without saying so. So the app asks Ollama for enough context (`num_ctx`) for your [chunk size](#chunk-size) and pictures, at least 8,192 tokens for answers. Other servers set it when they start, so set it there to at least that, and more for larger chunks.
 
 ### Small or slow local models
 
@@ -321,17 +324,70 @@ Each request to a local model may take up to 10 minutes (OpenAI's are cut off af
 
 **When to use Fast.** Some small models, such as the 3B `llama3.2`, lose their way when they plan their own searches: the answer says there are no papers, or no answer is written. If that happens, choose the **Fast** quality preset, which runs PaperQA's steps in a fixed order, and keep **Low limits**. On a laptop without a graphics card, `llama3.2` gave a cited answer this way in about ten minutes, while the model-planned **Balanced** preset did not. Fast is only for models with this problem: some models do worse with it.
 
-**Models that think before answering.** Some models think before every reply. PaperQA asks for a separate reply for each passage, so this can make each passage many times slower. You can often turn thinking off on the model server or in the model's chat template. For example, if the model's folder has a `chat_template.jinja` file with an `enable_thinking` default, change that default to false and restart the server. Downloading the model again undoes the change.
+**Models that think before answering.** Some models think before every reply. PaperQA asks for a separate reply for each passage, so this can make each passage many times slower. Tick **Turn off thinking** in the panel to ask for replies without it: the app sends Ollama `think: false`, and other servers `enable_thinking: false` for the model's chat template. Leave it off for models that don't think. Some models or servers ignore the request; then turn thinking off on the server. For example, if the model's folder has a `chat_template.jinja` file with an `enable_thinking` default, change that default to false and restart the server. Downloading the model again undoes the change.
 
 **The 500-second limit.** PaperQA stops searching after 500 seconds (`agent.timeout`) and then answers from what it has, so a slow model may give a weaker answer. Writing that answer takes extra time, so the whole question can take longer than 500 seconds.
 
 **Text-only models.** Keep [Images and tables](#images-and-tables) off if the model only reads text, because pictures are sent to it with their passages.
 
+## Local embedding model
+
+- PaperQA settings: `embedding` and `embedding_config`.
+- Values: none (default, so OpenAI is used), or an embedding model on Ollama or another server that speaks the OpenAI API.
+- Cost and time: no cost. Indexing is usually much slower than with OpenAI; finding passages for a question takes a moment longer.
+
+Open **Local embedding model** in the sidebar to index your PDFs and find passages without OpenAI:
+
+1. Download an embedding model, for example `ollama pull qwen3-embedding:0.6b`. A model that writes answers usually won't do.
+2. Choose the server type, and enter the server address and model name.
+3. Click **Check embedding model**. The app checks that the server has the model, then has it embed a made-up passage as long as your [chunk size](#chunk-size), because a model that can't read a whole passage would leave the end of it unsearchable or stop the rebuild.
+4. Click **Use this embedding model**. It is only saved if the check passes.
+5. Click **Rebuild the index**. Numbers from two models can't be compared, so every PDF has to be indexed once with the new model.
+
+PaperQA keeps a separate index for each embedding model, so the index you had stays as it was. **Use OpenAI as the embedding model** goes back to it without a rebuild, and the local index is kept for next time. The model can't be changed while a rebuild is running.
+
+The details are saved in `saved_settings.json` with the [Embedding model](#embedding-model) setting. The app, the CLI, `pdf-research-rebuild` and exhaustive search all use them. PaperQA names the index after the model, not the server's address, so moving the same model to another address keeps the index.
+
+## Local picture model
+
+- PaperQA settings: `parsing.enrichment_llm` and `parsing.enrichment_llm_config`.
+- Values: none (default, so OpenAI's `gpt-4o` is used), or a model that reads images on Ollama or another server that speaks the OpenAI API.
+- Cost and time: no cost, but describing a picture can take minutes without a graphics card, and a library can hold thousands.
+
+This model is only used when [Images and tables](#images-and-tables) is **On with enrichment**, to describe each picture while indexing. Set it up like the embedding model, in the **Local picture model** panel. **Check picture model** asks Ollama whether the model reads images; other servers are sent a small made-up picture.
+
+Changing it does not start a new index. PDFs already indexed keep the descriptions they have, and PDFs indexed from then on get theirs from the new model.
+
+Pictures also go to the model that answers questions, so with images and tables on, the model under [Local LLM setup](#local-llm-setup) must read images as well.
+
+## Speed of local models
+
+A local model can be a little slower than OpenAI or many times slower, depending on the computer and the model, so the app gives no time for one. As a rough guide for a computer without a separate graphics card:
+
+- **A question** takes several minutes with a small model.
+- **A rebuild** takes about a minute for each short paper, and several hours for a large library. Try it first on a few PDFs, in their own [library](#libraries).
+
+**Integrated graphics.** Ollama does not use most graphics built into a processor unless you ask it to, and they can be faster than the processor alone. Set the environment variable `OLLAMA_IGPU_ENABLE=1`, then quit and restart Ollama. On Windows, run this once in PowerShell:
+
+```powershell
+setx OLLAMA_IGPU_ENABLE 1
+```
+
+Then run `ollama ps` while a model is loaded: the **PROCESSOR** column says whether it is on the GPU. If it is slower or gives odd answers, set the variable to `0`.
+
+## What is sent to OpenAI
+
+The **Sent to OpenAI** line above the question box says what your next question and your next rebuild would send there, worked out from the models in use. It says **nothing** once every model you use is local. The rebuild's confirm step and `pdf-research-rebuild` say the same for the rebuild.
+
+With a model server on another computer, the line also gives that server's address, because your text goes there.
+
+Nothing needs an OpenAI key when every model is local. LiteLLM, which PaperQA uses to reach models, still downloads a public list of model prices from GitHub. That request holds none of your text.
+
 ## Research presets
 
 **Research presets**, at the top of the sidebar, keeps the settings you use for a recurring piece of work under a name, so you can switch between workflows without setting everything again. The line under the heading names the preset that matches the settings in use, or says none does. Open **Save, use or change research presets** to:
 
-- **Save** the settings in use: type a name under **Preset name** and click **Save preset**. A preset always holds the answer settings (quality preset, passages, sources, answer length, answer template, grounding and before-answer prompt). Tick **Include the library and index settings** to keep the embedding model, chunk size and overlap, whole-page pictures and images and tables too, and **Include the answer model** to keep whether answers come from OpenAI or the local model set up under **Local LLM setup**. Saving with the name of a saved preset replaces it.
+- **Save** the settings in use: type a name under **Preset name** and click **Save preset**. A preset always holds the answer settings (quality preset, passages, sources, answer length, answer template, grounding and before-answer prompt). Tick **Include the library and index settings** to keep the embedding model, chunk size and overlap, whole-page pictures, images and tables and the picture model too, with the details of any local ones, and **Include the answer model** to keep whether answers come from OpenAI or the local model set up under **Local LLM setup**. Saving with the name of a saved preset replaces it.
 - **Use** a saved preset: pick it under **Saved preset**, check the list of what it holds, and click **Use this preset**. Every setting it holds is put back. A setting you had not changed when you saved it goes back to PaperQA's default. The parts it does not include, and the speed limits, which follow your OpenAI account rather than the work, stay as they are.
 - **Rename** a preset with **New name** and **Rename**, or click **Delete this preset**, which asks once more first (**Delete for good** or **Keep it**).
 
@@ -341,7 +397,7 @@ Presets are kept in `research_presets.json` in the project folder, which Git ign
 
 To back presets up or use them on another computer, open **Import or export research presets**:
 
-- **Export**: pick the presets under **Presets to export** (all of them to start with) and click **Export presets** to download `research-presets.json`. The file holds only the setting choices, the same PaperQA-backed values the presets keep: no API keys and no folder paths. A preset that uses a local model holds that server's address, which usually only works on this computer, so it is left out unless you tick **Include local model addresses**. Without it, such a preset keeps whatever answer model is in use where it is imported.
+- **Export**: pick the presets under **Presets to export** (all of them to start with) and click **Export presets** to download `research-presets.json`. The file holds only the setting choices, the same PaperQA-backed values the presets keep: no API keys and no folder paths. A preset that uses a local model for answers, embeddings or pictures holds that server's address, which usually only works on this computer, so those details are left out unless you tick **Include local model addresses**. Without them, such a preset keeps whatever model is in use for that job where it is imported.
 - **Import**: pick a file made with **Export presets** under **Presets file**. The whole file is checked before anything is saved: if it is not a presets file, or any preset in it has a name, setting or value this app cannot use, the panel lists every problem and imports nothing. Otherwise it lists the presets in the file and **Import presets** adds them to **Saved preset**. A preset with the same name as a saved one (ignoring capitals) is skipped unless you tick **Replace saved presets with the same name**. Importing only saves the presets; use one as usual to put its settings in place, which is when a preset with different index settings raises the changed-settings warning.
 
 ## Features
@@ -359,7 +415,7 @@ From the app, click **Rebuild the index**. The button appears at the top of the 
 Questions never index PDFs themselves: they search the index as it is, so a PDF added to the folder is not searched until the next rebuild. The page says how many PDFs in the folder are not in the index yet, and a question asked before there is any index is not run: the reply says there is no index for these settings yet and what to do, and it costs nothing and is not counted in **Usage**. The same goes for an index in which every PDF failed to index: the reply says there is nothing to search and points to the list of failed PDFs.
 
 1. The page lists how many PDFs are in scope, the index that will be built, and a rough cost and time for the PDFs that will actually be indexed (see [The rebuild estimate](#the-rebuild-estimate)). PDFs already in the index are not counted. It warns when some PDFs are copies of one another (see [Identical PDFs](#identical-pdfs)).
-2. Nothing starts until you click **Start paid rebuild**. **Cancel** leaves everything as it was.
+2. Nothing starts until you click **Start paid rebuild**, or **Start rebuild** when only local models are used. The plan says [what the rebuild sends to OpenAI](#what-is-sent-to-openai). **Cancel** leaves everything as it was.
 3. The rebuild runs the same code as `pdf-research-rebuild`, in its own process, with the library and index settings saved in the sidebar. PDFs already in the index are left alone; new ones, and ones that failed before, are indexed.
 4. A progress bar shows how many PDFs are done. Questions and the index settings are switched off until it finishes, and the output goes to `rebuild.log` in `INDEX_DIR`. The index counts and warnings at the top of the page are hidden meanwhile, because the rebuild is changing them.
 5. **Stop rebuild**, under the progress bar, ends the rebuild early (see [Stopping a rebuild](#stopping-a-rebuild)).
@@ -396,10 +452,10 @@ An indexed PDF deleted after PaperQA has listed the folder stays in the index un
 
 The estimate makes no paid calls. It counts only the PDFs the rebuild will index: those the index does not list yet or holds no text for, and those that failed before and are still in scope.
 
-- **Embeddings**: the app opens the PDFs locally, counts their pages and reads the text of the middle page of each, counting its tokens with the embedding model's own tokenizer, to work out how much text each PDF holds. PaperQA splits that text into passages of `chunk_chars` characters, each repeating the last `overlap` characters of the one before (see [Chunk size](#chunk-size)), and sends them all to the embedding model (`settings.embedding`). The cost is that many tokens at the model's price in LiteLLM's price list.
+- **Embeddings**: the app opens the PDFs locally, counts their pages and reads the text of the middle page of each, counting its tokens with the embedding model's own tokenizer, to work out how much text each PDF holds. PaperQA splits that text into passages of `chunk_chars` characters, each repeating the last `overlap` characters of the one before (see [Chunk size](#chunk-size)), and sends them all to the embedding model (`settings.embedding`). The cost is that many tokens at the model's price in LiteLLM's price list, or nothing for a local model.
 - **Citations**: a PDF with no citation in the paper list has its citation read from its first three pages by the answer model, in one call (see [Paper list](#paper-list)). The estimate counts a call for each PDF that has no row in the paper list, or a row without a citation. Without a paper list every PDF's citation is read; with a local model the calls cost nothing.
 - **Images and tables**: with images and tables on with enrichment, `parsing.enrichment_llm` is called once for each picture, with the picture and the text of the pages around it, which a short PDF has fewer of. The pictures are not counted in the PDFs: they are guessed from a typical page, 0.7 per page, as for [the next-question estimate](#the-next-question-estimate) (or one per page with whole-page pictures). The page says that this part is a guess, and it is usually by far the largest part.
-- **Time**: about 80 seconds to start the rebuild process and to save and close the index at the end, plus, for each PDF, the time the app took to read its text, about 4.5 seconds for PaperQA to read it, embed it and save it, the citation call, and one round of picture descriptions with enrichment. PaperQA indexes `concurrency` PDFs at a time. The times were fitted to a full rebuild of a library of 120 PDFs (3,163 pages), which took 16 minutes and cost 5 cents; the estimate for it had said about 6 cents. The time is rougher than the cost: it depends on OpenAI's speed and on how busy the computer is.
+- **Time**: about 80 seconds to start the rebuild process and to save and close the index at the end, plus, for each PDF, the time the app took to read its text, about 4.5 seconds for PaperQA to read it, embed it and save it, the citation call, and one round of picture descriptions with enrichment. PaperQA indexes `concurrency` PDFs at a time. The times were fitted to a full rebuild of a library of 120 PDFs (3,163 pages), which took 16 minutes and cost 5 cents; the estimate for it had said about 6 cents. The time is rougher than the cost: it depends on OpenAI's speed and on how busy the computer is. When a local model does any of the work, no time is given, because these figures don't apply to it.
 
 Reading every page of a large library takes minutes (about 70 ms a page on a library of 120 PDFs on a synced drive), so the app reads PDFs for at most 5 seconds, from across the whole library in the same order each time, and assumes the rest are like them. It spends the first 3 seconds counting pages, from the page count each PDF records, because a library's few long books decide most of its length, and a sample that misses or catches one can be several times out. The rest goes on reading one page from as many PDFs as possible. A PDF that a synced drive must fetch first can take longer; the page waits at most 7 seconds and goes on with the PDFs read by then. The estimate is worked out once each time you click **Rebuild the index**.
 
@@ -426,7 +482,7 @@ When a rebuild ends, the page and the end of `rebuild.log` compare the estimate 
 
 - **Estimated**: the estimate's tokens and cost for the PDFs the rebuild started. After a full run that is the estimate made before it; after a stop, a failure or a [skipped PDF](#when-pdfs-disappear-during-a-rebuild) it is worked out again for only the PDFs it started, which takes a few seconds and makes no paid calls. A PDF counts as started once PaperQA has finished reading it, or failed to, or once one of its calls has been answered; one that PaperQA cancels before any answer, when another PDF's error ends the build, is left out. PDFs already in the index are never in it.
 - **Reported**: the tokens each response reported (`usage`: the prompt and reply tokens together) and how many calls were made, with the cost worked out from LiteLLM's price list from those tokens. A part with no calls says `no usage reported`, rather than 0.
-- **Billed**: not known. OpenAI's responses don't include it, and the app has no access to OpenAI's billing. The estimate is never put in its place.
+- **Billed**: not known. OpenAI's responses don't include it, and the app has no access to OpenAI's billing. The estimate is never put in its place. With only local models, the line says nothing was billed.
 
 Each line ends with how far the estimate's tokens are from the reported ones, as a share of the reported ones, such as `Embeddings: estimated 1,580,000 tokens ($0.0316), reported 1,509,134 tokens in 120 calls ($0.0302), 5% over`. The total compares the costs. The usage and the estimate are written to `rebuild.cost.json` with the cost.
 
@@ -462,7 +518,7 @@ Just above the question box, `Next question:` gives a rough sense of what your n
 - the speed limits profile: how many passages are read at once, and whether the token limit holds the question back
 - images and tables, from the index settings: when they are on, each passage is sent with the pictures from its pages, and these often cost more than the text. The number of pictures is a guess from a typical page, since counting them would mean reading the index. Whole-page pictures send one larger picture for every page, and the picture resolution makes each one larger or smaller. With `gpt-4o-mini` and images and tables on, a question usually shows `Higher cost`. With cut-out pictures it usually takes under a minute; with whole-page pictures two or three minutes, because each whole-page picture uses a large share of the token limit and passages wait their turn. With a lower speed limits profile it can take far longer, because each picture counts against the token limit by its size (see [Speed limits](#speed-limits)).
 
-It also counts about 3 seconds to start the question (PaperQA is loaded beforehand, while you type), and the short calls PaperQA's agent makes to plan the search, about eight on average. When the model plans the search, the agent gathers evidence about three times on average, reading the passages again each time, so that is counted in the time too. With PaperQA's defaults a question usually takes under half a minute; with the **Fast** preset, about 10 seconds. A question that needs many searches can take a minute or more, and so can any question while the computer is busy. It is a rough guide, not a quote: the real figures depend on the question and on how many searches PaperQA decides to make. With PaperQA's defaults and `gpt-4o-mini` it shows `Balanced`. With a local model there is no cost for the answer model, and the time, which is based on OpenAI's speed, may be well short. In Exhaustive mode it shows `Higher cost`, and the run's own estimate appears after you ask.
+It also counts about 3 seconds to start the question (PaperQA is loaded beforehand, while you type), and the short calls PaperQA's agent makes to plan the search, about eight on average. When the model plans the search, the agent gathers evidence about three times on average, reading the passages again each time, so that is counted in the time too. With PaperQA's defaults a question usually takes under half a minute; with the **Fast** preset, about 10 seconds. A question that needs many searches can take a minute or more, and so can any question while the computer is busy. It is a rough guide, not a quote: the real figures depend on the question and on how many searches PaperQA decides to make. With PaperQA's defaults and `gpt-4o-mini` it shows `Balanced`. With a local answer model it shows `Local model` with no API cost, and no time, because the figures are based on OpenAI's speed. In Exhaustive mode it shows `Higher cost`, or `Local model` with a local one, and the run's own estimate appears after you ask.
 
 ### Answers
 
@@ -473,7 +529,7 @@ Each question runs in a fresh helper process so repeated questions in the same s
 - an `Open chunk` button beside each source passage, which opens the chunk PaperQA retrieved for it: the chunk text, whether the answer cited it, its relevance score, and any images or tables stored with it. Images and tables only appear when the index was built with the `Images and tables` setting turned on.
 - a relevance score under each source passage, out of 10. This is PaperQA's `Context.score`: the rating the summary model gave the passage for your question while summarising it, not a search similarity. Scores tend to bunch at 0 or 8 to 9, so use them as a rough guide to which chunk to open. Answers given before scores were kept, and passages PaperQA did not score, show none.
 - a `Show settings used` expander listing the index the question searched and the settings that shaped the answer: the answer model, the quality preset (or `Custom`), how many passages were gathered, the most sources the answer may cite, the answer length, the passage summary length, the search steps, the answer template, the grounding mode, the before-answer prompt (or `Off`), and the speed limits profile. The values are read from the settings the query actually ran with, so they stay correct for older answers after you change a setting. A value changed for that question only is marked `This question only`. Exhaustive-search answers do not have this list.
-- the question's cost. This counts every call the question made, including the OpenAI embedding of the question that finds the passages, so a question answered by a local model still costs a fraction of a cent. A cost that would round to `$0.0000` shows as `less than $0.0001`, here, in **Search previous answers**, in exhaustive search results and in **Total cost this session**. A question that fails shows what it spent before failing under the error, such as the embedding of the question or model calls made before a timeout, and that is added to **Total cost this session** too.
+- the question's cost. This counts every call the question made, including the embedding of the question that finds the passages, so a question answered by a local model still costs a fraction of a cent if OpenAI does the embedding. A cost that would round to `$0.0000` shows as `less than $0.0001`, here, in **Search previous answers**, in exhaustive search results and in **Total cost this session**. A question that fails shows what it spent before failing under the error, such as the embedding of the question or model calls made before a timeout, and that is added to **Total cost this session** too.
 
 Text the answer puts in quote marks is checked against the full text of the chunks the question read. The answer model sometimes puts its own wording in quote marks, which would read as a direct quote from the PDF. A quote of four or more words that is not found word for word in any of those chunks loses its quote marks and is followed by `(paraphrase, not a direct quote)`, so the words stay but no longer look quoted. The check ignores case, spacing, line breaks, words hyphenated across lines, curly or straight quote marks and other punctuation; an ellipsis (`...`) or a `[bracketed insertion]` in a quote may stand for any text, as long as the parts either side are found in that order in one chunk. Shorter quotes, such as a quoted term, are left alone. The marked text is what the chat, `Copy answer`, the command line and **Search previous answers** show. A quote found in a chunk the question read but not the one the answer cites is still left as a quote. Exhaustive search checks its quotes its own way (see [Exhaustive search](#exhaustive-search)).
 
@@ -504,7 +560,7 @@ Query mode stays the default. To use exhaustive search:
 - In the Streamlit UI, choose `Exhaustive` under `Search mode` in the sidebar.
 - In the CLI, run `pdf-research --exhaustive`.
 
-Before each run you see the paper count, any papers that cannot be searched, the estimated cost, and the estimated time. Nothing is spent until you confirm: click **Run paid search** in the app, or type `yes` in the CLI. Afterwards you see the actual cost, the runtime (in seconds for a run under a minute) and where the report is saved, and the app offers **Download report** and **Show full report**.
+Before each run you see the paper count, any papers that cannot be searched, the estimated cost, and the estimated time. With a local model it gives no API cost and no time. Nothing is spent until you confirm: click **Run paid search** in the app (**Run search** with a local model), or type `yes` in the CLI. Afterwards you see the actual cost, the runtime (in seconds for a run under a minute) and where the report is saved, and the app offers **Download report** and **Show full report**.
 
 Each run saves its output in a new folder under `exhaustive_runs/`:
 
@@ -542,7 +598,7 @@ pdf-research
 
 Type a question at the prompt to search your indexed PDFs and return a cited answer with page references. Type `quit` to exit.
 
-After each answer the CLI prints what the question cost, in the same format as the app: `Cost: $0.0012`, or `Cost: less than $0.0001` when a local model answered and only the embeddings were paid for. When you type `quit`, it prints how many questions you asked and their total cost:
+After each answer the CLI prints what the question cost, in the same format as the app: `Cost: $0.0012`, or `Cost: less than $0.0001` when a local model answered and only OpenAI's embeddings were paid for. When you type `quit`, it prints how many questions you asked and their total cost:
 
 ```text
 Question (or quit): What do the papers say about sleep and memory?

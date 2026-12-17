@@ -4,18 +4,18 @@
 ![MIT License](https://img.shields.io/badge/license-MIT-green)
 ![PaperQA2](https://img.shields.io/badge/PaperQA2-FutureHouse-orange)
 
-A PDF research assistant that runs on your computer, built with [PaperQA2](https://github.com/Future-House/paper-qa). It uses OpenAI by default, and a [model on your own computer](docs/settings.md#local-llm-setup) can write the answers instead. It can use either a manifest-controlled document library or all PDFs under a chosen root folder. You ask questions in a Streamlit page or at the command line, and get cited answers with page references.
+A PDF research assistant that runs on your computer, built with [PaperQA2](https://github.com/Future-House/paper-qa). It uses OpenAI by default, and can run on [models on your own computer](docs/settings.md#local-llm-setup) instead, for some steps or for all of them. It can use either a manifest-controlled document library or all PDFs under a chosen root folder. You ask questions in a Streamlit page or at the command line, and get cited answers with page references.
 
 > [!WARNING]
-> **Making your PDFs searchable sends their text to OpenAI**, through your own API key, even if you use a local model. Answering questions uses OpenAI too, unless you choose a local model.
+> **Unless you change the models, making your PDFs searchable sends their text to OpenAI**, through your own API key, and so does asking questions.
 >
 > - **Indexing** sends the text of every PDF in scope to OpenAI for embeddings. If a PDF has no citation in the [paper list](docs/settings.md#paper-list), text from its first pages is also sent to a model, which reads the citation from it.
 > - **Without a paper list, every PDF in the folder you choose and all its subfolders is in scope.** Check for private or confidential files before your first rebuild.
-> - **Asking a question** sends the question and the passages found. [Exhaustive search](docs/settings.md#exhaustive-search) sends every passage of every PDF in scope. With a local model, only the question is sent.
+> - **Asking a question** sends the question and the passages found. [Exhaustive search](docs/settings.md#exhaustive-search) sends every passage of every PDF in scope.
 > - **[Images and tables](docs/settings.md#images-and-tables)**, off by default, also sends pictures with the passages they belong to. With enrichment, it sends each picture while indexing too.
-> - **A [local model](docs/settings.md#local-llm-setup)** replaces OpenAI for reading passages and citations and writing answers. Embeddings and picture descriptions still go to OpenAI.
+> - **[Local models](docs/settings.md#local-llm-setup)** replace OpenAI one step at a time: one for answers and citations, one for embeddings, one for picture descriptions. With all the steps you use on local models, nothing goes to OpenAI and no key is needed.
 >
-> This is a limit of this app, not of PaperQA. PaperQA uses OpenAI by default, but it can also run entirely on local models: see [Locally Hosted](https://github.com/Future-House/paper-qa#locally-hosted) and [Local Embedding Models](https://github.com/Future-House/paper-qa#local-embedding-models-sentence-transformers) in its README. This app can't yet use a local model for embeddings or picture descriptions.
+> The **Sent to OpenAI** line above the question box says what goes there with the settings in use.
 
 Core indexing and querying work on Windows, macOS, and Linux. The Streamlit `Copy answer` clipboard button is currently Windows-only.
 
@@ -32,7 +32,7 @@ More detail:
 
 ## Getting started
 
-You need Python 3.11 or newer and an OpenAI API key, which you can create at [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+You need Python 3.11 or newer and an OpenAI API key, which you can create at [platform.openai.com/api-keys](https://platform.openai.com/api-keys). You don't need a key if you [run everything on your own computer](#run-everything-on-your-own-computer).
 
 ```bash
 cd ~/gitrepos/pdf-research-assistant
@@ -42,7 +42,7 @@ python -m pip install -e .
 This installs the project and the `pdf-research` and `pdf-research-rebuild` commands ([more about the commands](docs/internals.md#commands)). Then:
 
 1. Copy `.env.example` to `.env`.
-2. Set `OPENAI_API_KEY` in `.env`.
+2. Set `OPENAI_API_KEY` in `.env`, or leave it empty to use only local models.
 3. Set `PAPER_DIR` in `.env` to the top folder of your PDFs. PDFs in all its subfolders, at any depth, are included, so they don't need to be in one folder. This setup becomes your first [library](docs/settings.md#libraries); add one for each other set of PDFs with **Add library** in the app.
 4. Optional: copy `manifest.example.csv` to `manifest.csv` if you want curated scope and metadata.
 5. If you use `manifest.csv`, replace the example rows with paths relative to your chosen `PAPER_DIR`.
@@ -142,9 +142,18 @@ For the opposite, background to explain terms, pick **Exploratory** grounding or
 
 ### Run answers on your own computer
 
-- [Local LLM setup](docs/settings.md#local-llm-setup): point it at Ollama or another local server, **Check connection**, then **Use this local model**. You still need the OpenAI key for embeddings.
+- [Local LLM setup](docs/settings.md#local-llm-setup): point it at Ollama or another local server, **Check connection**, then **Use this local model**. Finding passages still uses OpenAI, so you still need the key.
 - [Quality preset](docs/settings.md#quality-preset): **Fast**, because small models often lose their way when they plan their own searches.
 - [Speed limits](docs/settings.md#speed-limits): **Low limits**, so a slow computer gets fewer requests at once.
+
+### Run everything on your own computer
+
+Nothing goes to OpenAI, no key is needed and nothing is charged, but it is much slower and small models make more mistakes.
+
+1. Set up the answers as above.
+2. [Local embedding model](docs/settings.md#local-embedding-model): **Check embedding model**, then **Use this embedding model**.
+3. [Images and tables](docs/settings.md#images-and-tables): leave it off, or set up a [local picture model](docs/settings.md#local-picture-model) too.
+4. Check that the **Sent to OpenAI** line says nothing is sent, then **Rebuild the index**. Your OpenAI index is kept for switching back.
 
 ### Add PDFs and rebuild the index
 

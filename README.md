@@ -4,18 +4,18 @@
 ![MIT License](https://img.shields.io/badge/license-MIT-green)
 ![PaperQA2](https://img.shields.io/badge/PaperQA2-FutureHouse-orange)
 
-A PDF research assistant that runs on your computer and uses OpenAI, built with [PaperQA2](https://github.com/Future-House/paper-qa). It can use either a manifest-controlled document library or all PDFs under a chosen root folder. You ask questions in a Streamlit page or at the command line, and get cited answers with page references.
+A PDF research assistant that runs on your computer, built with [PaperQA2](https://github.com/Future-House/paper-qa). It uses OpenAI by default, and a [model on your own computer](docs/settings.md#local-llm-setup) can write the answers instead. It can use either a manifest-controlled document library or all PDFs under a chosen root folder. You ask questions in a Streamlit page or at the command line, and get cited answers with page references.
 
 > [!WARNING]
-> **The text of your PDFs is sent to OpenAI.** The app runs on your computer, but it uses OpenAI, through your own API key, to make your PDFs searchable and to answer questions.
+> **Making your PDFs searchable sends their text to OpenAI**, through your own API key, even if you use a local model. Answering questions uses OpenAI too, unless you choose a local model.
 >
 > - **Indexing** sends the text of every PDF in scope to OpenAI for embeddings. If a PDF has no citation in the [paper list](docs/settings.md#paper-list), text from its first pages is also sent to a model, which reads the citation from it.
 > - **Without a paper list, every PDF in the folder you choose and all its subfolders is in scope.** Check for private or confidential files before your first rebuild.
-> - **Asking a question** sends the question and the passages found. [Exhaustive search](docs/settings.md#exhaustive-search) sends every passage of every PDF in scope.
+> - **Asking a question** sends the question and the passages found. [Exhaustive search](docs/settings.md#exhaustive-search) sends every passage of every PDF in scope. With a local model, only the question is sent.
 > - **[Images and tables](docs/settings.md#images-and-tables)**, off by default, also sends pictures with the passages they belong to. With enrichment, it sends each picture while indexing too.
-> - **A [local model](docs/settings.md#local-llm-setup)** replaces OpenAI only for reading passages and citations and writing answers. Embeddings and picture descriptions still go to OpenAI.
+> - **A [local model](docs/settings.md#local-llm-setup)** replaces OpenAI for reading passages and citations and writing answers. Embeddings and picture descriptions still go to OpenAI.
 >
-> Using OpenAI is PaperQA's default: see [What is PaperQA2](https://github.com/Future-House/paper-qa#what-is-paperqa2) and [Embedding Model](https://github.com/Future-House/paper-qa#embedding-model) in its README.
+> This is a limit of this app, not of PaperQA. PaperQA uses OpenAI by default, but it can also run entirely on local models: see [Locally Hosted](https://github.com/Future-House/paper-qa#locally-hosted) and [Local Embedding Models](https://github.com/Future-House/paper-qa#local-embedding-models-sentence-transformers) in its README. This app can't yet use a local model for embeddings or picture descriptions.
 
 Core indexing and querying work on Windows, macOS, and Linux. The Streamlit `Copy answer` clipboard button is currently Windows-only.
 

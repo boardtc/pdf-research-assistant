@@ -450,3 +450,72 @@ def test_sidebar_panels_stay_in_place_when_the_first_setting_is_saved_and_when_i
     assert saved_settings.load() == {}
     assert not reset_buttons()
     assert sidebar_panels(page) == before
+
+
+def test_sidebar_panels_stay_in_place_when_switching_library_goes_off_and_on(two_libraries):
+    """The note that switching is off is only there while a rebuild is going or waiting to start."""
+    page = open_page()
+    before = sidebar_panels(page)
+    assert "Add library" in before.values()
+
+    with mock.patch("pdf_research_assistant.rebuild_estimate.estimate_files", return_value=fake_estimate()):
+        page.button(key="rebuild_offer_sidebar").click()
+        page.run()
+
+    assert not page.exception
+    assert "Switching library is off" in texts(page)
+    assert sidebar_panels(page) == before
+
+    next(button for button in page.button if button.label == "Cancel").click()
+    page.run()
+
+    assert not page.exception
+    assert "Switching library is off" not in texts(page)
+    assert sidebar_panels(page) == before
+
+
+def test_sidebar_panels_stay_in_place_when_a_library_is_added_and_remove_is_asked_about(two_libraries):
+    """Remove library is only there with two libraries, and its confirm step takes more room than the button."""
+    page = open_page()
+    before = sidebar_panels(page)
+
+    add_library(page, "Course B", two_libraries["second"])
+
+    assert sidebar_panels(page) == before
+
+    page.button(key="library_remove").click()
+    page.run()
+
+    assert not page.exception
+    assert page.button(key="library_remove_confirm")
+    assert sidebar_panels(page) == before
+
+    page.button(key="library_remove_cancel").click()
+    page.run()
+
+    assert not page.exception
+    assert page.button(key="library_remove")
+    assert sidebar_panels(page) == before
+
+
+def test_sidebar_panels_stay_in_place_when_a_library_cannot_be_added(two_libraries):
+    page = open_page()
+    before = sidebar_panels(page)
+
+    add_library(page, "Course C", two_libraries["root"] / "no such folder")
+
+    assert page.sidebar.error
+    assert sidebar_panels(page) == before
+
+
+def test_sidebar_panels_stay_in_place_when_a_before_answer_prompt_is_refused(two_libraries):
+    page = open_page()
+    before = sidebar_panels(page)
+
+    for typed, refused in (("List the terms in {answer}", True), ("List the terms in {question}", False)):
+        next(box for box in page.sidebar.text_area if box.label == "Before-answer prompt").set_value(typed)
+        page.run()
+
+        assert not page.exception
+        assert ("This before-answer prompt was not saved" in texts(page)) is refused
+        assert sidebar_panels(page) == before

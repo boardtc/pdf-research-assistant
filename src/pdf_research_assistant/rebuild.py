@@ -81,8 +81,11 @@ run_state = new_run_state()
 # A failed write is tried this many times in all, each time with a new writer and a slightly longer pause.
 WRITE_ATTEMPTS = 5
 WRITE_RETRY_PAUSE_SECONDS = 0.5
-# tantivy's words for a file it could not write, and for a writer that stopped after one of its threads did.
-WRITE_ERROR_MARKERS = ("IoError", "IO error", "writer was killed", "worker thread encountered an error")
+# tantivy's words for a file it could not write, for a writer that stopped after one of its threads did, and for a
+# file that a commit which failed part way left behind (#238).
+WRITE_ERROR_MARKERS = (
+    "IoError", "IO error", "writer was killed", "worker thread encountered an error", "FileAlreadyExists",
+)
 # Set while PaperQA describes a PDF's images and tables, so their calls' cost is counted as enrichment.
 enriching = contextvars.ContextVar("enriching", default=False)
 # The PDF PaperQA is reading, as a path under the PDF folder, so a call answered while it is read is put down to it.
@@ -373,9 +376,16 @@ def lock_capped_index(search_index_class):
 
         async def write_unsaved_again(self, attempt: int, meta_before: str | None) -> None:
             """Let go of the failed writer, then give a new writer every change since the last save, unless the
-            failed write was a commit that had already been written."""
+            failed write was a commit that had already been written.
+
+            A commit that failed part way can leave files marking entries as deleted. The next one gives its files
+            the same names and fails on them, in this rebuild or a later one, so they are deleted first (#238).
+            """
             release_writer(self)
             await asyncio.sleep(WRITE_RETRY_PAUSE_SECONDS * attempt)
+            async with self.writer() as writer:
+                # Deletes only files that the index's last commit does not use.
+                writer.garbage_collect_files()
             if commit_landed(meta_before, await self.read_meta()):
                 self.unsaved.clear()
             await self.write_unsaved()

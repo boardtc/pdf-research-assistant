@@ -808,6 +808,7 @@ WRITE_ERROR = (
         "The index writer was killed. It can happen if an indexing worker encountered an Io error for instance.",
         "A worker thread encountered an error (io::Error most likely) or panicked.",
         "An IO error occurred: 'Access is denied. (os error 5)'",
+        "Failed to open file for write: 'FileAlreadyExists(\"7f0674f636a6469cbc31c159e736edc6.13.del\")'",
     ],
 )
 def test_a_failed_write_of_an_index_file_counts_as_a_write_error(rebuild_index_module, message):

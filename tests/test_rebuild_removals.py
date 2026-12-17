@@ -5,6 +5,7 @@ indexing on scratch folders, with only PaperQA's reading of a PDF faked, so noth
 import asyncio
 import pickle
 import shutil
+import sys
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -48,18 +49,24 @@ def lose_text(library, *names: str) -> None:
 
 def leave_entries(library, *names: str) -> None:
     """Add search entries for PDFs the file list doesn't have, as removals did before."""
-    from tantivy import Document
+    write_entries(
+        library,
+        [("add", {"file_location": name, "body": f"text of {name}", "title": name, "year": "2026"}) for name in names],
+    )
 
-    async def add():
-        index = active_index(library)
-        async with index.writer(reset=True) as writer:
-            for name in names:
-                fields = {"file_location": name, "body": f"text of {name}", "title": name, "year": "2026"}
-                writer.add_document(Document.from_dict(fields))
-            writer.commit()
-            writer.wait_merging_threads()
 
-    asyncio.run(add())
+def write_entries(library, changes: list[tuple]) -> None:
+    """Make these changes to the search index, trying again as a rebuild does when Windows refuses a write (#238)."""
+    index = active_index(library, capped_class(library))
+    index.unsaved = changes
+
+    async def write():
+        # Saving the index empties the file list before it reads it, unless it was read already.
+        await index.index_files
+        await index.try_write(index.write_unsaved)
+        await index.save_index()
+
+    asyncio.run(write())
 
 
 def ask_to_stop(library) -> None:
@@ -340,21 +347,13 @@ def test_clearing_creates_no_index_where_there_is_none(library):
 def test_clearing_leaves_an_empty_search_index_alone(library):
     library.add("a.pdf")
     library.rebuild()
-    leave_entries(library)
-    asyncio.run(empty_search(library))
+    write_entries(library, [("clear", None)])
+    assert library.searchable() == []
     before = meta(library)
 
     assert clear_leftovers(library, capped_class(library)) == []
 
     assert meta(library) == before
-
-
-async def empty_search(library) -> None:
-    index = active_index(library)
-    async with index.writer(reset=True) as writer:
-        writer.delete_all_documents()
-        writer.commit()
-        writer.wait_merging_threads()
 
 
 @pytest.mark.parametrize("step", ["add_document", "commit"])
@@ -396,6 +395,55 @@ def test_a_failed_write_while_clearing_is_tried_again(library, monkeypatch, step
     assert lines[0].startswith("Writing the index failed; trying again (try 2 of 5)")
     assert library.searchable() == ["a.pdf", "b.pdf"]
     assert sorted(library.files()) == ["a.pdf", "b.pdf"]
+
+
+def hold_index_record(library):
+    """Keep the index's meta.json open, so that Windows refuses to replace it. A commit writes the files that mark
+    entries as deleted just before it, so it fails with those left behind."""
+    return (library.module.get_active_index_dir() / "index" / "meta.json").open()
+
+
+only_windows = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to replace an open file")
+
+
+@only_windows
+def test_a_clearing_that_failed_part_way_is_tried_again_without_the_files_it_left(library):
+    library.add("a.pdf", "b.pdf")
+    library.rebuild()
+    leave_entries(library, "gone.pdf")
+    lines = []
+
+    with hold_index_record(library) as held:
+
+        def let_go(line):
+            lines.append(line)
+            held.close()
+
+        with mock.patch("builtins.print", side_effect=let_go):
+            folder = library.module.get_active_index_dir()
+            asyncio.run(library.module.clear_leftover_entries(capped_class(library), folder))
+
+    assert lines[0].startswith("Writing the index failed; trying again (try 2 of 5)")
+    assert not [line for line in lines if line.startswith("Could not clear")]
+    assert library.searchable() == ["a.pdf", "b.pdf"]
+
+
+@only_windows
+def test_the_next_rebuild_clears_what_a_clearing_that_kept_failing_left(library, monkeypatch):
+    library.add("a.pdf", "b.pdf")
+    library.rebuild()
+    leave_entries(library, "gone.pdf")
+
+    with hold_index_record(library), monkeypatch.context() as patcher:
+        patcher.setattr(library.module, "WRITE_RETRY_PAUSE_SECONDS", 0.05)
+        lines = clear_leftovers(library, capped_class(library))
+
+    assert lines[-1].startswith("Could not clear the search entries of removed PDFs")
+    assert library.searchable() == ["a.pdf", "b.pdf", "gone.pdf"]
+
+    library.rebuild()
+
+    assert library.searchable() == ["a.pdf", "b.pdf"]
 
 
 def test_a_clearing_that_fails_is_reported_and_keeps_the_index_and_its_lock_free(library, monkeypatch):

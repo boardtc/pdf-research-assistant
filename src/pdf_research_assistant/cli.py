@@ -14,6 +14,16 @@ ANSWER_NOT_SAVED_NOTE = "This answer could not be kept for searching later:"
 BYTE_ORDER_MARKS = ("\ufeff", "\u00ef\u00bb\u00bf")
 
 
+def read_line(prompt: str, at_end: str) -> str:
+    """Ask for a line of input, or return at_end when the input has ended, as piped input does."""
+    try:
+        return input(prompt)
+    except EOFError:
+        # Nothing was typed, so the prompt's own line is still open.
+        print()
+        return at_end
+
+
 def run_exhaustive_question(question: str) -> None:
     """Show the plan, get confirmation, then follow a paid run to the end."""
     try:
@@ -27,7 +37,8 @@ def run_exhaustive_question(question: str) -> None:
     if not exhaustive_client.can_run(plan):
         print(exhaustive_client.NOTHING_TO_SEARCH_MESSAGE)
         return
-    if input(f"\nType yes to run this {'' if plan.get('local') else 'paid '}search: ").strip().lower() != "yes":
+    prompt = f"\nType yes to run this {'' if plan.get('local') else 'paid '}search: "
+    if read_line(prompt, at_end="no").strip().lower() != "yes":
         print("Cancelled. No API calls were made.")
         return
 
@@ -81,8 +92,11 @@ def choose_library(args: argparse.Namespace) -> int | None:
 
 
 def read_question() -> str:
-    """Ask for a question, and return it without surrounding spaces or a byte order mark in front."""
-    line = input("\nQuestion (or quit): ").strip()
+    """Ask for a question, and return it without surrounding spaces or a byte order mark in front.
+
+    The end of the input counts as "quit".
+    """
+    line = read_line("\nQuestion (or quit): ", at_end="quit").strip()
     for mark in BYTE_ORDER_MARKS:
         line = line.removeprefix(mark)
     return line.strip()

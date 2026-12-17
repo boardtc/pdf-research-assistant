@@ -596,7 +596,7 @@ cd ~/gitrepos/pdf-research-assistant
 pdf-research
 ```
 
-Type a question at the prompt to search your indexed PDFs and return a cited answer with page references. Type `quit` to exit.
+Type a question at the prompt to search your indexed PDFs and return a cited answer with page references. Type `quit` to exit. The end of the input works the same way, so questions piped in need no `quit` line.
 
 After each answer the CLI prints what the question cost, in the same format as the app: `Cost: $0.0012`, or `Cost: less than $0.0001` when a local model answered and only OpenAI's embeddings were paid for. When you type `quit`, it prints how many questions you asked and their total cost:
 

@@ -532,6 +532,46 @@ def test_exhaustive_ignores_an_empty_line_and_asks_again(query_papers_module, li
     print_mock.assert_not_called()
 
 
+# The input ends without "quit": piped questions, or Ctrl+Z or Ctrl+D at the prompt (#252).
+
+
+@pytest.mark.parametrize("argv", [["pdf-research"], ["pdf-research", "--exhaustive"]])
+@pytest.mark.parametrize("lines", [[], [""]])
+def test_the_end_of_the_input_stops_the_command_as_quit_does(query_papers_module, argv, lines):
+    module = query_papers_module
+    with mock.patch.object(sys, "argv", argv), \
+            mock.patch("builtins.input", side_effect=[*lines, EOFError]), \
+            mock.patch.object(module.query_client, "run") as run, \
+            mock.patch.object(module.exhaustive_client, "request_plan") as request_plan, \
+            mock.patch("builtins.print") as print_mock:
+        exit_code = module.main()
+
+    assert exit_code == 0
+    run.assert_not_called()
+    request_plan.assert_not_called()
+    # Only the end of the prompt's own line: no question was asked, so there is no total.
+    assert print_mock.call_args_list == [mock.call()]
+
+
+def test_the_end_of_the_input_prints_the_question_count_and_total_cost(query_papers_module):
+    with mock.patch.object(sys, "argv", ["pdf-research"]), \
+            mock.patch("builtins.input", side_effect=["question", EOFError]), \
+            mock.patch.object(query_papers_module.query_client, "run", return_value=_ok_result("Answer text", 0.0012)), \
+            mock.patch("builtins.print") as print_mock:
+        exit_code = query_papers_module.main()
+
+    assert exit_code == 0
+    assert print_mock.call_args_list[-1] == mock.call("\nQuestions asked this session: 1. Total cost: $0.0012")
+
+
+def test_the_end_of_the_input_at_the_exhaustive_prompt_is_not_a_yes(query_papers_module):
+    outcome = _run_exhaustive_cli(query_papers_module, ["q", EOFError, EOFError])
+
+    outcome.start_run.assert_not_called()
+    assert "Cancelled. No API calls were made." in outcome.output
+    assert outcome.exit_code == 0
+
+
 @pytest.mark.parametrize("mark", MARKS)
 @pytest.mark.parametrize("argv", [["pdf-research"], ["pdf-research", "--exhaustive"]])
 def test_quit_works_after_a_byte_order_mark(query_papers_module, mark, argv):

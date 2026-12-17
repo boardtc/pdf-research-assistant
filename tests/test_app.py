@@ -7144,6 +7144,31 @@ def test_a_scope_change_is_saved_at_once_when_the_index_holds_no_pdfs_yet(pdf_re
     assert module.st.session_state.scope_settings_notice == module.SCOPE_EMPTY_INDEX_NOTICE
 
 
+@pytest.mark.parametrize("indexed", [{"a.pdf", "b.pdf", "sub/c.pdf"}, set()])
+@pytest.mark.parametrize("subfolders_now", [True, False])
+def test_no_scope_change_is_saved_while_the_pdf_folder_is_missing(
+    pdf_research_assistant_module, tmp_path, subfolders_now, indexed
+):
+    module = pdf_research_assistant_module
+
+    with mock.patch.object(module.rebuild_client, "describe_missing_folder", return_value=FOLDER_MISSING) as describe:
+        patched = draw_scope_settings(
+            module,
+            tmp_path,
+            files=(),
+            saved_scope=("manifest", subfolders_now),
+            chosen={"Search subfolders": not subfolders_now},
+            submitted=True,
+            indexed=indexed,
+        )
+
+    describe.assert_called_once_with(tmp_path, module.SCOPE_FOLDER_MISSING_RESULT)
+    module.st.error.assert_called_once_with(FOLDER_MISSING)
+    patched["save_value"].assert_not_called()
+    assert not module.st.session_state.get("scope_pending")
+    module.st.rerun.assert_not_called()
+
+
 def test_a_saved_scope_change_gives_the_controls_fresh_keys(pdf_research_assistant_module, tmp_path):
     module = pdf_research_assistant_module
     module.st.session_state.pop("scope_settings_round", None)

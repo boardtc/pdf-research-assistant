@@ -615,6 +615,18 @@ def test_describe_missing_folder_names_a_folder_that_is_not_there(tmp_path):
     assert message.startswith(f"The PDF folder “{tmp_path / 'nowhere'}” doesn't exist or can't be reached")
 
 
+def test_describe_missing_folder_says_what_the_missing_folder_stops(tmp_path):
+    message = rebuild_client.describe_missing_folder(tmp_path / "nowhere", "nothing was saved")
+
+    assert "doesn't exist or can't be reached, so nothing was saved. Reconnect the drive" in message
+
+
+def test_describe_missing_folder_says_the_index_cannot_be_rebuilt_unless_told_otherwise(tmp_path):
+    message = rebuild_client.describe_missing_folder(tmp_path / "nowhere")
+
+    assert "so the index can't be rebuilt. Reconnect the drive" in message
+
+
 def test_describe_missing_folder_names_a_path_that_is_a_file(tmp_path):
     (tmp_path / "a.pdf").write_bytes(b"%PDF")
 

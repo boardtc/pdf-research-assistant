@@ -115,6 +115,8 @@ SCOPE_NOTHING_LEFT_NOTE = (
     "The paper list names PDFs only inside subfolders, so turning subfolders off would leave no PDF to search. "
     "Nothing was changed."
 )
+# Finishes the message about a missing PDF folder (rebuild_client.describe_missing_folder).
+SCOPE_FOLDER_MISSING_RESULT = "the scope was not saved: what it would do to the index can't be worked out"
 REBUILD_LABEL = "Rebuild the index"
 REBUILD_HELP = (
     "Indexes your PDFs with the library and index settings saved here. PDFs already in the index are left "
@@ -2164,8 +2166,12 @@ def plan_scope_change(changed: dict, active_index_dir: Path) -> dict:
     """Work out what saving these scope choices would do to the index in use.
 
     Returns "preview" (scope_change.preview_change), "indexed" (how many PDFs the index lists) and "error",
-    which is set instead when the choices would leave nothing to search.
+    which is set instead when the choices would leave nothing to search, or the PDF folder is missing.
     """
+    # Without the folder no PDF is in scope before or after, so the change would seem to remove nothing (#251).
+    missing_folder = rebuild_client.describe_missing_folder(bootstrap.PAPER_DIR, SCOPE_FOLDER_MISSING_RESULT)
+    if missing_folder:
+        return {"preview": None, "indexed": 0, "error": missing_folder}
     now_scope, now_recurse = bootstrap.saved_scope()
     new_scope = changed.get("manifest_scope", now_scope)
     new_recurse = changed.get("recurse_subdirectories", now_recurse)

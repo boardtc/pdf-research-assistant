@@ -76,8 +76,10 @@ def count_pdfs(paper_dir: Path, recurse: bool = True) -> int:
     return sum(1 for path in paths if path.suffix.lower() == PDF_SUFFIX)
 
 
-def describe_missing_folder(paper_dir: Path) -> str | None:
+def describe_missing_folder(paper_dir: Path, result: str = "the index can't be rebuilt") -> str | None:
     """Return the message naming a PDF folder that does not exist or cannot be reached, or None when it is there.
+
+    result finishes its first sentence, saying what the missing folder stops.
 
     A rebuild must not start without its folder: PaperQA would find no PDFs, and so remove every PDF an index
     already holds.
@@ -86,7 +88,7 @@ def describe_missing_folder(paper_dir: Path) -> str | None:
     if os.path.isdir(paper_dir):
         return None
     return (
-        f"The PDF folder “{paper_dir}” doesn't exist or can't be reached, so the index can't be rebuilt. "
+        f"The PDF folder “{paper_dir}” doesn't exist or can't be reached, so {result}. "
         "Reconnect the drive or synced folder it is on, or correct the library's PDF folder."
     )
 

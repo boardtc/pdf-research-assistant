@@ -286,7 +286,7 @@ Neither setting is part of PaperQA's index name, so changing one does not start 
 
 After the scope is saved, the page counts only the PDFs in scope. It warns, and offers **Rebuild the index** on the page, while the PDF folder has PDFs in scope that the index does not list yet, or while the index holds PDFs that are no longer in scope (including PDFs deleted from the folder).
 
-The choices are saved to `saved_settings.json`, so the page's counts, the rebuild, the command line, exhaustive search and the next-question estimate all use the same scope. They cannot be changed while a rebuild is running. Subfolders cannot be turned off while the paper list names PDFs only inside subfolders, because no PDF would be left to search. A paper list that names PDFs inside subfolders ignores those rows while subfolders are off.
+The choices are saved to `saved_settings.json`, so the page's counts, the rebuild, the command line, exhaustive search and the next-question estimate all use the same scope. They cannot be changed while a rebuild is running. Subfolders cannot be turned off while the paper list names PDFs only inside subfolders, because no PDF would be left to search. Nor can the scope be saved while the PDF folder is missing or can't be reached, because the page can't tell which PDFs the change would remove. A paper list that names PDFs inside subfolders ignores those rows while subfolders are off.
 
 Pointing `MANIFEST_PATH` at a narrower manifest has the same effect: see [Which PDFs are in scope](internals.md#which-pdfs-are-in-scope).
 

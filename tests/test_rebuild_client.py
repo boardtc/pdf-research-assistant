@@ -1,7 +1,5 @@
 import json
-import pickle
 import sys
-import zlib
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -9,6 +7,9 @@ from unittest import mock
 import pytest
 
 from pdf_research_assistant import rebuild_client
+from helpers import write_files_zip
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
@@ -240,11 +241,6 @@ def test_read_log_tail_is_empty_when_there_is_no_log(tmp_path):
 # Stopping a rebuild
 
 
-def _write_files_zip(index_dir, payload):
-    index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(payload)))
-
-
 def test_stop_path_sits_beside_the_log(tmp_path):
     assert rebuild_client.stop_path(tmp_path / "index" / "pqa_index_abc") == tmp_path / "index" / "rebuild.stop"
 
@@ -321,7 +317,7 @@ def test_collect_result_does_not_call_a_rebuild_that_finished_first_stopped(tmp_
 
 def test_collect_result_says_whether_the_index_can_be_used_and_how_many_pdfs_it_holds(tmp_path):
     run, _ = _start(tmp_path, _process(returncode=rebuild_client.STOPPED_EXIT_CODE))
-    _write_files_zip(run["index_dir"], {"a.pdf": "h1", "b.pdf": "h2", "c.pdf": "ERROR"})
+    write_files_zip(run["index_dir"], {"a.pdf": "h1", "b.pdf": "h2", "c.pdf": "ERROR"})
 
     assert rebuild_client.collect_result()["index"] == {"usable": True, "indexed": 2}
 
@@ -347,13 +343,13 @@ def test_read_index_state_is_unusable_when_the_file_list_is_damaged(tmp_path):
 
 
 def test_read_index_state_is_unusable_when_the_file_list_is_not_a_dictionary(tmp_path):
-    (tmp_path / "files.zip").write_bytes(zlib.compress(pickle.dumps(["a.pdf"])))
+    write_files_zip(tmp_path, ["a.pdf"])
 
     assert rebuild_client.read_index_state(tmp_path) == {"usable": False, "indexed": 0}
 
 
 def test_read_index_state_counts_only_pdfs_that_did_not_fail(tmp_path):
-    _write_files_zip(tmp_path, {"a.pdf": "h1", "b.pdf": rebuild_client.FAILED_DOCUMENT_ADD_ID})
+    write_files_zip(tmp_path, {"a.pdf": "h1", "b.pdf": rebuild_client.FAILED_DOCUMENT_ADD_ID})
 
     assert rebuild_client.read_index_state(tmp_path) == {"usable": True, "indexed": 1}
 

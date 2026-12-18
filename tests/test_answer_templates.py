@@ -5,6 +5,8 @@ import pytest
 
 from pdf_research_assistant import answer_templates
 
+pytestmark = pytest.mark.unit
+
 
 def test_templates_have_unique_names_and_the_default_is_one_of_them():
     names = [template.name for template in answer_templates.TEMPLATES]

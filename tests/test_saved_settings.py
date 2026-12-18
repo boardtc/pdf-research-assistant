@@ -10,6 +10,8 @@ import pytest
 
 from pdf_research_assistant import saved_settings, settings_groups
 
+pytestmark = pytest.mark.unit
+
 
 def _settings():
     return SimpleNamespace(answer=SimpleNamespace(evidence_k=10, answer_max_sources=5))

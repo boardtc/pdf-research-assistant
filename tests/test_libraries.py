@@ -7,6 +7,8 @@ import pytest
 
 from pdf_research_assistant import libraries
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def setup(tmp_path):

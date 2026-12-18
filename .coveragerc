@@ -1,0 +1,11 @@
+# Coverage of the whole suite; TESTING.md has the command. Not part of every run: it takes about twice as long.
+[run]
+branch = true
+# Also counts the processes the tests start (rebuilds, questions, exhaustive runs), each in its own data file.
+parallel = true
+patch = subprocess
+source = src
+
+[report]
+skip_empty = true
+show_missing = true

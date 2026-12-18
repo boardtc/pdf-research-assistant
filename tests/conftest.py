@@ -1,5 +1,7 @@
 import os
+import shutil
 import sys
+import uuid
 from pathlib import Path
 
 
@@ -31,6 +33,17 @@ import pytest
 
 # The time limit on each test, fixtures included; see stuck_test_guard.py.
 from stuck_test_guard import pytest_configure, pytest_runtest_protocol  # noqa: E402,F401
+
+
+@pytest.fixture
+def workspace_tmp_path():
+    """A new empty folder under tests/.tmp/ for one test, removed afterwards."""
+    root = PROJECT_ROOT / "tests" / ".tmp"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / str(uuid.uuid4())
+    path.mkdir()
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

@@ -6,6 +6,8 @@ from paperqa.settings import AgentSettings
 
 from pdf_research_assistant import rate_profiles, settings_groups
 
+pytestmark = pytest.mark.unit
+
 
 def _settings(model: str = "gpt-4o-mini", config: dict | None = None) -> Settings:
     config = config if config is not None else {}

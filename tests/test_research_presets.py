@@ -7,6 +7,8 @@ from paperqa import Settings
 
 from pdf_research_assistant import local_llm, research_presets, saved_settings, settings_groups
 
+pytestmark = pytest.mark.unit
+
 OLLAMA = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3"}
 SAVED = {
     "quality_preset": "Fast",

@@ -13,6 +13,7 @@ from unittest import mock
 import pytest
 
 from test_rebuild_disappearing import library  # noqa: F401 (a fixture)
+from helpers import write_files_zip
 
 FIELDS = ["file_location", "body", "title", "year"]
 
@@ -76,6 +77,7 @@ def ask_to_stop(library) -> None:
 # Removing PDFs
 
 
+@pytest.mark.integration
 def test_removed_pdfs_leave_the_list_the_stored_text_and_the_search_index(library):
     gone = [f"gone {number}.pdf" for number in range(12)]
     library.add("kept.pdf", *gone)
@@ -92,6 +94,7 @@ def test_removed_pdfs_leave_the_list_the_stored_text_and_the_search_index(librar
     assert found(library, "text", top_n=1) == ["kept.pdf"]
 
 
+@pytest.mark.integration
 def test_removing_a_copy_keeps_the_text_and_search_entry_of_the_other(library):
     library.add("a.pdf", "b.pdf")
     # Every word of the path removed is also in the path kept, in the same order.
@@ -107,6 +110,7 @@ def test_removing_a_copy_keeps_the_text_and_search_entry_of_the_other(library):
     assert found(library, "text") == ["b.pdf", "copy/a.pdf"]
 
 
+@pytest.mark.integration
 def test_removing_every_copy_deletes_the_text_they_shared(library):
     library.add("a.pdf", "b.pdf")
     copy_pdf(library, "a.pdf", "copy/a.pdf")
@@ -120,6 +124,7 @@ def test_removing_every_copy_deletes_the_text_they_shared(library):
     assert library.searchable() == ["b.pdf"]
 
 
+@pytest.mark.integration
 def test_no_old_path_comes_back_when_every_pdf_has_moved(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -134,6 +139,7 @@ def test_no_old_path_comes_back_when_every_pdf_has_moved(library):
     assert found(library, "text") == ["moved/a.pdf", "moved/b.pdf"]
 
 
+@pytest.mark.integration
 def test_the_list_is_empty_but_readable_when_a_stop_follows_the_removal_of_every_pdf(library):
     library.add("a.pdf")
     library.rebuild()
@@ -149,6 +155,7 @@ def test_the_list_is_empty_but_readable_when_a_stop_follows_the_removal_of_every
     assert library.searchable() == []
 
 
+@pytest.mark.integration
 def test_removed_pdfs_leave_the_search_index_when_the_build_then_fails(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -169,6 +176,7 @@ def test_removed_pdfs_leave_the_search_index_when_the_build_then_fails(library):
 # Repairing an index
 
 
+@pytest.mark.integration
 def test_a_listed_pdf_without_its_text_is_indexed_again(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -188,6 +196,7 @@ def test_a_listed_pdf_without_its_text_is_indexed_again(library):
     assert found(library, "text") == ["a.pdf", "b.pdf"]
 
 
+@pytest.mark.integration
 def test_a_removed_pdf_that_had_lost_its_text_is_cleared_without_being_read(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -201,6 +210,7 @@ def test_a_removed_pdf_that_had_lost_its_text_is_cleared_without_being_read(libr
     assert library.searchable() == ["b.pdf"]
 
 
+@pytest.mark.integration
 def test_every_pdf_can_be_indexed_again_when_all_had_lost_their_text(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -213,6 +223,7 @@ def test_every_pdf_can_be_indexed_again_when_all_had_lost_their_text(library):
     assert library.searchable() == ["a.pdf", "b.pdf"]
 
 
+@pytest.mark.integration
 def test_entries_left_by_earlier_removals_are_cleared_though_nothing_else_changes(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -227,6 +238,7 @@ def test_entries_left_by_earlier_removals_are_cleared_though_nothing_else_change
     assert found(library, "text") == ["a.pdf", "b.pdf"]
 
 
+@pytest.mark.integration
 def test_a_pdf_that_comes_back_is_searched_once_after_an_old_entry_was_left_for_it(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -238,6 +250,7 @@ def test_a_pdf_that_comes_back_is_searched_once_after_an_old_entry_was_left_for_
     assert library.searchable() == ["a.pdf", "b.pdf", "back.pdf"]
 
 
+@pytest.mark.integration
 def test_a_pdf_that_lost_its_text_is_not_counted_as_failed(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -253,10 +266,12 @@ def test_a_pdf_that_lost_its_text_is_not_counted_as_failed(library):
 # Dropping PDFs from the file list
 
 
+@pytest.mark.unit
 def test_nothing_is_cleared_for_missing_text_without_a_file_list(library):
     assert library.module.clear_documents_without_text(library.root / "nowhere") == 0
 
 
+@pytest.mark.unit
 def test_nothing_is_cleared_for_missing_text_from_a_damaged_file_list(library):
     (library.root / "files.zip").write_bytes(b"damaged")
 
@@ -264,6 +279,7 @@ def test_nothing_is_cleared_for_missing_text_from_a_damaged_file_list(library):
     assert (library.root / "files.zip").read_bytes() == b"damaged"
 
 
+@pytest.mark.integration
 def test_a_file_list_with_every_text_there_is_not_written_again(library):
     library.add("a.pdf")
     library.rebuild()
@@ -275,9 +291,10 @@ def test_a_file_list_with_every_text_there_is_not_written_again(library):
     write.assert_not_called()
 
 
+@pytest.mark.unit
 def test_a_failed_pdf_is_left_to_the_retry_of_failed_pdfs(library):
     (library.root / "docs").mkdir()
-    (library.root / "files.zip").write_bytes(zlib.compress(pickle.dumps({"a.pdf": "ERROR", "b.pdf": "lost"})))
+    write_files_zip(library.root, {"a.pdf": "ERROR", "b.pdf": "lost"})
 
     assert library.module.clear_documents_without_text(library.root) == 1
     assert pickle.loads(zlib.decompress((library.root / "files.zip").read_bytes())) == {"a.pdf": "ERROR"}
@@ -305,6 +322,7 @@ def entry(location: str, body: str = "text") -> dict:
         ([entry("a.pdf", "old")], {"a.pdf": "#text"}, [entry("a.pdf", "old")]),
     ],
 )
+@pytest.mark.unit
 def test_entries_to_keep(library, entries, listed, kept):
     assert library.module.entries_to_keep(entries, listed, lambda body: f"#{body}") == kept
 
@@ -328,6 +346,7 @@ def clear_leftovers(library, index_class) -> list[str]:
     return [call.args[0] for call in print_mock.call_args_list]
 
 
+@pytest.mark.integration
 def test_an_index_with_nothing_left_over_is_not_written(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -338,12 +357,14 @@ def test_an_index_with_nothing_left_over_is_not_written(library):
     assert meta(library) == before
 
 
+@pytest.mark.unit
 def test_clearing_creates_no_index_where_there_is_none(library):
     assert clear_leftovers(library, capped_class(library)) == []
 
     assert not library.module.get_active_index_dir().exists()
 
 
+@pytest.mark.integration
 def test_clearing_leaves_an_empty_search_index_alone(library):
     library.add("a.pdf")
     library.rebuild()
@@ -357,6 +378,7 @@ def test_clearing_leaves_an_empty_search_index_alone(library):
 
 
 @pytest.mark.parametrize("step", ["add_document", "commit"])
+@pytest.mark.integration
 def test_a_failed_write_while_clearing_is_tried_again(library, monkeypatch, step):
     from test_rebuild import _FailingWriter
 
@@ -407,6 +429,7 @@ only_windows = pytest.mark.skipif(sys.platform != "win32", reason="only Windows 
 
 
 @only_windows
+@pytest.mark.integration
 def test_a_clearing_that_failed_part_way_is_tried_again_without_the_files_it_left(library):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -429,6 +452,7 @@ def test_a_clearing_that_failed_part_way_is_tried_again_without_the_files_it_lef
 
 
 @only_windows
+@pytest.mark.integration
 def test_the_next_rebuild_clears_what_a_clearing_that_kept_failing_left(library, monkeypatch):
     library.add("a.pdf", "b.pdf")
     library.rebuild()
@@ -446,6 +470,7 @@ def test_the_next_rebuild_clears_what_a_clearing_that_kept_failing_left(library,
     assert library.searchable() == ["a.pdf", "b.pdf"]
 
 
+@pytest.mark.integration
 def test_a_clearing_that_fails_is_reported_and_keeps_the_index_and_its_lock_free(library, monkeypatch):
     library.add("a.pdf")
     library.rebuild()
@@ -471,6 +496,7 @@ def test_a_clearing_that_fails_is_reported_and_keeps_the_index_and_its_lock_free
 # PaperQA's removal
 
 
+@pytest.mark.integration
 def test_removing_a_pdf_the_index_does_not_list_changes_nothing(library):
     library.add("a.pdf")
     library.rebuild()
@@ -482,6 +508,7 @@ def test_removing_a_pdf_the_index_does_not_list_changes_nothing(library):
     assert list(library.files()) == ["a.pdf"]
 
 
+@pytest.mark.integration
 def test_the_list_is_saved_before_the_text_is_deleted(library):
     """A question asked meanwhile must not find a listed PDF without its text."""
     library.add("a.pdf", "b.pdf")
@@ -501,6 +528,7 @@ def test_the_list_is_saved_before_the_text_is_deleted(library):
     assert texts(library) == set(library.files().values())
 
 
+@pytest.mark.unit
 def test_paperqa_still_removes_and_searches_the_way_the_fix_relies_on():
     import inspect
 

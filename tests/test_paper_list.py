@@ -8,6 +8,8 @@ import pytest
 
 from pdf_research_assistant import paper_list
 
+pytestmark = pytest.mark.unit
+
 HEADER = "file_location,title,citation,doi\n"
 
 
@@ -137,9 +139,12 @@ def test_use_with_paperqa_makes_paperqa_read_the_paper_list_this_way(monkeypatch
     assert search.maybe_get_manifest is paper_list.read_for_paperqa
 
 
-def test_build_settings_makes_paperqa_read_the_paper_list_this_way(monkeypatch):
+def test_build_settings_makes_paperqa_read_the_paper_list_this_way(monkeypatch, tmp_path):
     import paperqa.agents.search as search
 
+    # Importing bootstrap needs a PDF folder; this test used to pass only when an earlier test had imported it.
+    monkeypatch.setenv("PAPER_DIR", str(tmp_path / "papers"))
+    monkeypatch.setenv("INDEX_DIR", str(tmp_path / "index"))
     from pdf_research_assistant import bootstrap
 
     monkeypatch.setattr(search, "maybe_get_manifest", search.maybe_get_manifest)

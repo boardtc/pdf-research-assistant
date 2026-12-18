@@ -9,6 +9,8 @@ from paperqa.settings import AgentSettings, MultimodalOptions
 
 from pdf_research_assistant import estimate, rate_profiles
 
+pytestmark = pytest.mark.unit
+
 MODEL = "gpt-4o-mini"
 # A real question on a one-PDF index with images and tables on, at the app's picture resolution.
 MEASURED_MEDIA_COST_USD = 0.0547

@@ -2,15 +2,16 @@
 
 import json
 import os
-import pickle
 import shutil
-import zlib
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from pdf_research_assistant import index_folders, index_record
+from helpers import write_files_zip
+
+pytestmark = pytest.mark.unit
 
 
 def _settings(paper_dir, index_root: Path, chunk_chars: int = 5000):
@@ -27,7 +28,7 @@ def _settings(paper_dir, index_root: Path, chunk_chars: int = 5000):
 
 def _write_index(index_dir: Path, files, status: str = "hash") -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(dict.fromkeys(files, status))))
+    write_files_zip(index_dir, dict.fromkeys(files, status))
 
 
 def _pdfs(folder: Path, names) -> Path:
@@ -140,7 +141,7 @@ def test_active_name_is_the_name_given_or_else_paperqas_own(tmp_path):
 
 
 def test_indexed_files_leaves_out_failed_pdfs(tmp_path):
-    (tmp_path / "files.zip").write_bytes(zlib.compress(pickle.dumps({"a.pdf": "hash", "b.pdf": "ERROR"})))
+    write_files_zip(tmp_path, {"a.pdf": "hash", "b.pdf": "ERROR"})
 
     assert index_folders.indexed_files(tmp_path) == ["a.pdf"]
 

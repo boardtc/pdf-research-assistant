@@ -2,11 +2,9 @@ import asyncio
 import contextlib
 import importlib
 import json
-import shutil
 import pickle
 import sys
 import time
-import uuid
 import zlib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -14,25 +12,11 @@ from unittest import mock
 
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from helpers import write_files_zip
+
 # How long the tests that write a real index still wait between tries, so Windows can let go of a file it holds
 # for a moment after it is written (#170).
 TEST_WRITE_PAUSE_SECONDS = 0.2
-
-
-def _write_files_zip(index_dir: Path, payload: dict) -> None:
-    index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(payload)))
-
-
-@pytest.fixture
-def workspace_tmp_path():
-    root = PROJECT_ROOT / "tests" / ".tmp"
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / str(uuid.uuid4())
-    path.mkdir()
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture
@@ -97,6 +81,7 @@ def rebuild_index_module():
         sys.modules.pop("pdf_research_assistant.rebuild", None)
 
 
+@pytest.mark.unit
 def test_main_prints_manifest_summary_and_rebuild_counts_when_manifest_is_enabled(rebuild_index_module):
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf", "paper_b.pdf"})
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
@@ -118,6 +103,7 @@ def test_main_prints_manifest_summary_and_rebuild_counts_when_manifest_is_enable
     ]
 
 
+@pytest.mark.unit
 def test_main_counts_the_listed_pdfs_in_the_folder_and_names_the_others(rebuild_index_module):
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf", "gone_a.pdf", "gone_b.pdf"})
     rebuild_index_module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf"})
@@ -136,6 +122,7 @@ def test_main_counts_the_listed_pdfs_in_the_folder_and_names_the_others(rebuild_
     ]
 
 
+@pytest.mark.unit
 def test_main_prints_non_manifest_summary_when_no_paper_list_is_in_use(rebuild_index_module):
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value=set())
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[0, 3])
@@ -153,6 +140,7 @@ def test_main_prints_non_manifest_summary_when_no_paper_list_is_in_use(rebuild_i
     ]
 
 
+@pytest.mark.unit
 def test_main_prints_each_failed_file_after_rebuild(rebuild_index_module):
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"paper_a.pdf"})
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 1])
@@ -172,6 +160,7 @@ def test_main_prints_each_failed_file_after_rebuild(rebuild_index_module):
     ]
 
 
+@pytest.mark.unit
 def test_main_retries_previously_failed_documents_from_the_active_index_before_rebuild(rebuild_index_module):
     active_index_dir = Path("index-root") / "active-index"
     rebuild_index_module.settings = mock.Mock()
@@ -204,6 +193,7 @@ def test_main_retries_previously_failed_documents_from_the_active_index_before_r
     ]
 
 
+@pytest.mark.unit
 def test_main_continues_when_directory_rebuild_raises_exception_group_and_reports_recorded_failed_files(
     rebuild_index_module,
 ):
@@ -233,6 +223,7 @@ def test_main_continues_when_directory_rebuild_raises_exception_group_and_report
     ]
 
 
+@pytest.mark.unit
 def test_main_prints_exception_messages_when_directory_rebuild_raises_exception_group_without_recorded_failed_files(
     rebuild_index_module,
 ):
@@ -265,6 +256,7 @@ def test_main_prints_exception_messages_when_directory_rebuild_raises_exception_
     ]
 
 
+@pytest.mark.unit
 def test_main_records_the_rebuilt_index_so_the_app_stops_warning_about_changed_settings(rebuild_index_module):
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[0, 2])
 
@@ -276,6 +268,7 @@ def test_main_records_the_rebuilt_index_so_the_app_stops_warning_about_changed_s
     )
 
 
+@pytest.mark.unit
 def test_main_records_nothing_when_the_rebuild_left_the_index_empty(rebuild_index_module):
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[0, 0])
 
@@ -285,10 +278,12 @@ def test_main_records_nothing_when_the_rebuild_left_the_index_empty(rebuild_inde
     rebuild_index_module.index_record.remember.assert_not_called()
 
 
+@pytest.mark.unit
 def test_summarize_exception_messages_returns_single_message_for_non_group_exception(rebuild_index_module):
     assert rebuild_index_module.summarize_exception_messages(ValueError("bad metadata")) == ["bad metadata"]
 
 
+@pytest.mark.unit
 def test_main_runs_async_main_and_returns_zero(rebuild_index_module):
     with mock.patch.object(rebuild_index_module.asyncio, "run") as asyncio_run_mock:
         assert rebuild_index_module.main() == 0
@@ -297,6 +292,7 @@ def test_main_runs_async_main_and_returns_zero(rebuild_index_module):
     asyncio_run_mock.call_args.args[0].close()
 
 
+@pytest.mark.unit
 def test_summarize_exception_messages_flattens_nested_exception_groups_in_order(rebuild_index_module):
     nested_group = ExceptionGroup(
         "outer",
@@ -312,6 +308,7 @@ def test_summarize_exception_messages_flattens_nested_exception_groups_in_order(
     ]
 
 
+@pytest.mark.unit
 def test_get_active_index_dir_returns_current_settings_index_directory(rebuild_index_module):
     rebuild_index_module.settings = mock.Mock()
     rebuild_index_module.settings.agent.index.index_directory = Path("index-root")
@@ -321,16 +318,19 @@ def test_get_active_index_dir_returns_current_settings_index_directory(rebuild_i
     assert rebuild_index_module.get_active_index_dir() == Path("index-root") / "active-index"
 
 
+@pytest.mark.unit
 def test_get_active_index_dir_uses_the_name_given_to_paperqa(rebuild_index_module):
     rebuild_index_module.settings.agent.index.name = "kept-index"
 
     assert rebuild_index_module.get_active_index_dir() == Path("index-root") / "kept-index"
 
 
+@pytest.mark.unit
 def test_describe_removed_is_empty_when_nothing_goes(rebuild_index_module):
     assert rebuild_index_module.describe_removed([]) is None
 
 
+@pytest.mark.unit
 def test_describe_removed_names_the_pdfs_up_to_a_limit(rebuild_index_module):
     describe = rebuild_index_module.describe_removed
 
@@ -341,6 +341,7 @@ def test_describe_removed_names_the_pdfs_up_to_a_limit(rebuild_index_module):
     assert describe([f"{n}.pdf" for n in range(7)]).endswith("4.pdf and 2 more")
 
 
+@pytest.mark.unit
 def test_print_estimate_says_first_which_pdfs_the_rebuild_will_remove(rebuild_index_module):
     module = rebuild_index_module
     module.get_out_of_scope_files = mock.Mock(return_value=["gone.pdf"])
@@ -356,12 +357,14 @@ def test_print_estimate_says_first_which_pdfs_the_rebuild_will_remove(rebuild_in
     module.get_out_of_scope_files.assert_called_once_with(module.get_active_index_dir(), files_in_scope=in_scope)
 
 
+@pytest.mark.unit
 def test_clear_failed_documents_from_active_index_returns_zero_when_files_zip_is_missing(
     rebuild_index_module, workspace_tmp_path
 ):
     assert rebuild_index_module.clear_failed_documents_from_active_index(workspace_tmp_path / "missing") == 0
 
 
+@pytest.mark.unit
 def test_clear_failed_documents_from_active_index_returns_zero_when_files_zip_is_unreadable(
     rebuild_index_module, workspace_tmp_path
 ):
@@ -372,11 +375,12 @@ def test_clear_failed_documents_from_active_index_returns_zero_when_files_zip_is
     assert rebuild_index_module.clear_failed_documents_from_active_index(index_dir) == 0
 
 
+@pytest.mark.unit
 def test_clear_failed_documents_from_active_index_removes_only_failed_entries_and_rewrites_files_zip(
     rebuild_index_module, workspace_tmp_path
 ):
     index_dir = workspace_tmp_path / "index"
-    _write_files_zip(
+    write_files_zip(
         index_dir,
         {
             "failed.pdf": rebuild_index_module.FAILED_DOCUMENT_ADD_ID,
@@ -402,12 +406,14 @@ def _stop_file(workspace_tmp_path, monkeypatch, exists):
     return stop
 
 
+@pytest.mark.unit
 def test_stop_requested_is_false_when_the_app_gave_no_stop_file(rebuild_index_module, monkeypatch):
     monkeypatch.delenv("PDF_RESEARCH_STOP_FILE", raising=False)
 
     assert rebuild_index_module.stop_requested() is False
 
 
+@pytest.mark.unit
 def test_stop_requested_is_false_until_the_stop_file_appears(rebuild_index_module, workspace_tmp_path, monkeypatch):
     stop = _stop_file(workspace_tmp_path, monkeypatch, exists=False)
 
@@ -416,6 +422,7 @@ def test_stop_requested_is_false_until_the_stop_file_appears(rebuild_index_modul
     assert rebuild_index_module.stop_requested() is True
 
 
+@pytest.mark.unit
 def test_the_stop_check_names_the_same_variable_and_exit_code_as_the_app_side(rebuild_index_module):
     from pdf_research_assistant import rebuild_client
 
@@ -440,6 +447,7 @@ def _process_file_reading(module, ran):
     return original
 
 
+@pytest.mark.unit
 def test_a_pdf_is_indexed_as_usual_when_no_stop_was_asked_for(rebuild_index_module, workspace_tmp_path, monkeypatch):
     import anyio
 
@@ -452,6 +460,7 @@ def test_a_pdf_is_indexed_as_usual_when_no_stop_was_asked_for(rebuild_index_modu
     assert rebuild_index_module.stop_state["skipped"] == 0
 
 
+@pytest.mark.unit
 def test_a_pdf_that_has_not_started_is_skipped_once_a_stop_was_asked_for(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -471,6 +480,7 @@ def test_a_pdf_that_has_not_started_is_skipped_once_a_stop_was_asked_for(
     assert rebuild_index_module.stop_state["skipped"] == 2
 
 
+@pytest.mark.unit
 def test_a_pdf_the_index_already_holds_is_not_turned_away_by_a_stop(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -489,6 +499,7 @@ def test_a_pdf_the_index_already_holds_is_not_turned_away_by_a_stop(
     assert rebuild_index_module.stop_state["skipped"] == 0
 
 
+@pytest.mark.unit
 def test_a_pdf_is_not_counted_as_turned_away_by_a_stop_once_the_folder_has_gone(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -509,11 +520,13 @@ def test_a_pdf_is_not_counted_as_turned_away_by_a_stop_once_the_folder_has_gone(
     assert rebuild_index_module.stop_state["skipped"] == 0
 
 
+@pytest.mark.unit
 def test_paperqa_does_not_record_a_pdf_turned_away_by_a_stop_as_failed(rebuild_index_module):
     # process_file records a PDF as failed for any Exception raised while it is read.
     assert not issubclass(rebuild_index_module._StopRequested, Exception)
 
 
+@pytest.mark.unit
 def test_a_pdf_already_being_indexed_is_finished_when_a_stop_is_asked_for(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -535,6 +548,7 @@ def test_a_pdf_already_being_indexed_is_finished_when_a_stop_is_asked_for(
     assert rebuild_index_module.stop_state["skipped"] == 0
 
 
+@pytest.mark.unit
 def test_the_wrapper_finds_the_semaphore_by_name_even_when_it_is_passed_as_a_keyword(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -549,6 +563,7 @@ def test_the_wrapper_finds_the_semaphore_by_name_even_when_it_is_passed_as_a_key
     assert ran == []
 
 
+@pytest.mark.unit
 def test_paperqas_process_file_still_takes_the_semaphore_the_stop_check_relies_on():
     import inspect
 
@@ -558,6 +573,7 @@ def test_paperqas_process_file_still_takes_the_semaphore_the_stop_check_relies_o
     assert "process_file" in inspect.getsource(search.get_directory_index)
 
 
+@pytest.mark.unit
 def test_main_swaps_in_the_stop_check_only_while_the_directory_index_is_built(rebuild_index_module):
     search_module = sys.modules["paperqa.agents.search"]
     original = search_module.process_file
@@ -575,6 +591,7 @@ def test_main_swaps_in_the_stop_check_only_while_the_directory_index_is_built(re
     assert search_module.process_file is original
 
 
+@pytest.mark.unit
 def test_main_puts_the_original_process_file_back_when_the_build_fails(rebuild_index_module):
     search_module = sys.modules["paperqa.agents.search"]
     original = search_module.process_file
@@ -586,6 +603,7 @@ def test_main_puts_the_original_process_file_back_when_the_build_fails(rebuild_i
     assert search_module.process_file is original
 
 
+@pytest.mark.unit
 def test_main_says_how_many_pdfs_were_not_started_after_a_stop(rebuild_index_module):
     rebuild_index_module.get_indexed_doc_count = mock.Mock(side_effect=[1, 2])
 
@@ -602,6 +620,7 @@ def test_main_says_how_many_pdfs_were_not_started_after_a_stop(rebuild_index_mod
     ) in print_mock.call_args_list
 
 
+@pytest.mark.unit
 def test_main_exits_with_the_stopped_code_when_pdfs_were_skipped(rebuild_index_module):
     async def stopped_run(files_in_scope, files):
         rebuild_index_module.stop_state["skipped"] = 2
@@ -613,6 +632,7 @@ def test_main_exits_with_the_stopped_code_when_pdfs_were_skipped(rebuild_index_m
 # A rebuild must not wait for hours on the index folder's writer lock (#134).
 
 
+@pytest.mark.unit
 def test_main_swaps_in_the_lock_capped_index_only_while_the_directory_index_is_built(rebuild_index_module):
     search_module = sys.modules["paperqa.agents.search"]
     original = search_module.SearchIndex
@@ -631,6 +651,7 @@ def test_main_swaps_in_the_lock_capped_index_only_while_the_directory_index_is_b
     assert search_module.SearchIndex is original
 
 
+@pytest.mark.unit
 def test_main_puts_the_original_index_class_back_when_the_build_fails(rebuild_index_module):
     search_module = sys.modules["paperqa.agents.search"]
     original = search_module.SearchIndex
@@ -656,6 +677,7 @@ def _build_that_leaves_a_writer(rebuild_index_module, writers, error=None):
     return build
 
 
+@pytest.mark.integration
 def test_main_lets_go_of_the_writer_a_failed_build_left_holding_the_lock(rebuild_index_module):
     writers = []
     rebuild_index_module.get_directory_index = mock.AsyncMock(
@@ -672,6 +694,7 @@ def test_main_lets_go_of_the_writer_a_failed_build_left_holding_the_lock(rebuild
     assert index._writer is None
 
 
+@pytest.mark.integration
 def test_main_lets_go_of_any_writer_left_after_a_build_that_finished(rebuild_index_module):
     writers = []
     rebuild_index_module.get_directory_index = mock.AsyncMock(
@@ -686,6 +709,7 @@ def test_main_lets_go_of_any_writer_left_after_a_build_that_finished(rebuild_ind
     assert index._writer is None
 
 
+@pytest.mark.integration
 def test_main_forgets_the_indexes_of_earlier_rebuilds(rebuild_index_module):
     rebuild_index_module.get_indexed_doc_count = mock.Mock(return_value=1)
     writers = []
@@ -738,6 +762,7 @@ def _capped_index(rebuild_index_module, folder):
     return rebuild_index_module.lock_capped_index(SearchIndex)(index_name="locked", index_directory=folder)
 
 
+@pytest.mark.integration
 def test_adding_a_pdf_gives_up_on_a_held_lock_after_the_capped_tries(
     rebuild_index_module, locked_index_folder, counted_lock_waits
 ):
@@ -752,6 +777,7 @@ def test_adding_a_pdf_gives_up_on_a_held_lock_after_the_capped_tries(
     assert len(counted_lock_waits) == rebuild_index_module.LOCK_ATTEMPTS - 1
 
 
+@pytest.mark.integration
 def test_adding_a_pdf_never_tries_for_the_lock_more_than_the_cap(
     rebuild_index_module, locked_index_folder, counted_lock_waits
 ):
@@ -766,6 +792,7 @@ def test_adding_a_pdf_never_tries_for_the_lock_more_than_the_cap(
     assert len(counted_lock_waits) == rebuild_index_module.LOCK_ATTEMPTS - 1
 
 
+@pytest.mark.integration
 def test_saving_the_index_gives_up_on_a_held_lock_after_the_capped_tries(
     rebuild_index_module, locked_index_folder, counted_lock_waits
 ):
@@ -777,10 +804,11 @@ def test_saving_the_index_gives_up_on_a_held_lock_after_the_capped_tries(
     assert len(counted_lock_waits) == rebuild_index_module.LOCK_ATTEMPTS - 1
 
 
+@pytest.mark.integration
 def test_removing_a_pdf_gives_up_on_a_held_lock_after_the_capped_tries(
     rebuild_index_module, locked_index_folder, counted_lock_waits
 ):
-    _write_files_zip(locked_index_folder / "locked", {"a.pdf": "hash", "b.pdf": "other"})
+    write_files_zip(locked_index_folder / "locked", {"a.pdf": "hash", "b.pdf": "other"})
     index = _capped_index(rebuild_index_module, locked_index_folder)
 
     with pytest.raises(Exception, match="Failed to acquire lock"):
@@ -789,6 +817,7 @@ def test_removing_a_pdf_gives_up_on_a_held_lock_after_the_capped_tries(
     assert len(counted_lock_waits) == rebuild_index_module.LOCK_ATTEMPTS - 1
 
 
+@pytest.mark.unit
 def test_the_lock_cap_is_the_one_saved_answers_uses(rebuild_index_module):
     from pdf_research_assistant import saved_answers
 
@@ -815,6 +844,7 @@ WRITE_ERROR = (
         "Failed to open file for write: 'FileAlreadyExists(\"7f0674f636a6469cbc31c159e736edc6.13.del\")'",
     ],
 )
+@pytest.mark.unit
 def test_a_failed_write_of_an_index_file_counts_as_a_write_error(rebuild_index_module, message):
     assert rebuild_index_module.is_write_error(ValueError(message)) is True
 
@@ -827,6 +857,7 @@ def test_a_failed_write_of_an_index_file_counts_as_a_write_error(rebuild_index_m
         PermissionError(13, "Access is denied"),
     ],
 )
+@pytest.mark.unit
 def test_other_errors_do_not_count_as_write_errors(rebuild_index_module, error):
     assert rebuild_index_module.is_write_error(error) is False
 
@@ -872,6 +903,7 @@ def no_write_pauses(monkeypatch):
     return pauses
 
 
+@pytest.mark.unit
 def test_no_write_pauses_still_waits_a_moment_so_windows_can_let_go_of_a_file(no_write_pauses):
     # A real index file that Windows holds for a moment after it is written must not fail every try at once (#170).
     start = time.perf_counter()
@@ -915,6 +947,7 @@ def _close(index):
     release_writer(index)
 
 
+@pytest.mark.integration
 def test_a_save_that_fails_to_write_is_tried_again_with_every_unsaved_pdf(
     rebuild_index_module, workspace_tmp_path, no_write_pauses
 ):
@@ -941,6 +974,7 @@ def test_a_save_that_fails_to_write_is_tried_again_with_every_unsaved_pdf(
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_save_whose_commit_landed_before_it_failed_does_not_add_the_pdfs_twice(
     rebuild_index_module, workspace_tmp_path, no_write_pauses
 ):
@@ -971,10 +1005,12 @@ def test_a_save_whose_commit_landed_before_it_failed_does_not_add_the_pdfs_twice
         ('{"opstamp": 1}', None, False),
     ],
 )
+@pytest.mark.unit
 def test_a_commit_landed_only_when_the_index_record_changed(rebuild_index_module, before, after, landed):
     assert rebuild_index_module.commit_landed(before, after) is landed
 
 
+@pytest.mark.integration
 def test_reading_the_index_record_gives_its_text(rebuild_index_module, workspace_tmp_path):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
@@ -989,12 +1025,14 @@ def test_reading_the_index_record_gives_its_text(rebuild_index_module, workspace
     _close(index)
 
 
+@pytest.mark.integration
 def test_reading_the_index_record_gives_none_before_there_is_one(rebuild_index_module, workspace_tmp_path):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
     assert asyncio.run(index.read_meta()) is None
 
 
+@pytest.mark.integration
 def test_reading_the_index_record_gives_none_when_it_cannot_be_read(rebuild_index_module, workspace_tmp_path):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
@@ -1008,6 +1046,7 @@ def test_reading_the_index_record_gives_none_when_it_cannot_be_read(rebuild_inde
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_save_that_keeps_failing_to_write_gives_up_after_the_capped_tries(
     rebuild_index_module, workspace_tmp_path, no_write_pauses
 ):
@@ -1039,6 +1078,7 @@ def test_a_save_that_keeps_failing_to_write_gives_up_after_the_capped_tries(
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_save_that_fails_for_another_reason_is_not_tried_again(rebuild_index_module, workspace_tmp_path, no_write_pauses):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
@@ -1054,6 +1094,7 @@ def test_a_save_that_fails_for_another_reason_is_not_tried_again(rebuild_index_m
     _close(index)
 
 
+@pytest.mark.integration
 def test_adding_a_pdf_after_the_writer_was_killed_starts_a_new_writer_with_the_unsaved_pdfs(
     rebuild_index_module, workspace_tmp_path, no_write_pauses
 ):
@@ -1073,6 +1114,7 @@ def test_adding_a_pdf_after_the_writer_was_killed_starts_a_new_writer_with_the_u
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_pdf_already_in_the_index_is_not_added_or_remembered_again(rebuild_index_module, workspace_tmp_path):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
@@ -1086,6 +1128,7 @@ def test_a_pdf_already_in_the_index_is_not_added_or_remembered_again(rebuild_ind
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_removal_is_saved_when_its_first_write_fails(rebuild_index_module, workspace_tmp_path, no_write_pauses):
     index = _real_capped_index(rebuild_index_module, workspace_tmp_path)
 
@@ -1106,6 +1149,7 @@ def test_a_removal_is_saved_when_its_first_write_fails(rebuild_index_module, wor
     _close(index)
 
 
+@pytest.mark.integration
 def test_a_new_index_starts_with_nothing_unsaved(rebuild_index_module, workspace_tmp_path):
     first = _real_capped_index(rebuild_index_module, workspace_tmp_path)
     asyncio.run(first.add_document(_doc("a.pdf")))
@@ -1119,6 +1163,7 @@ def test_a_new_index_starts_with_nothing_unsaved(rebuild_index_module, workspace
 # A rebuild that did not finish says so and how many PDFs are left, and exits with an error (#157).
 
 
+@pytest.mark.unit
 def test_main_says_how_many_pdfs_are_left_when_the_build_fails(rebuild_index_module):
     active_index_dir = Path("index-root") / "active-index"
     rebuild_index_module.get_allowed_paths = mock.Mock(return_value={"a.pdf", "b.pdf", "c.pdf"})
@@ -1142,6 +1187,7 @@ def test_main_says_how_many_pdfs_are_left_when_the_build_fails(rebuild_index_mod
     assert rebuild_index_module.run_state["failed"] is True
 
 
+@pytest.mark.unit
 def test_main_does_not_count_the_pdfs_left_after_a_build_that_finished(rebuild_index_module):
     rebuild_index_module.run_state["failed"] = True
 
@@ -1152,6 +1198,7 @@ def test_main_does_not_count_the_pdfs_left_after_a_build_that_finished(rebuild_i
     assert rebuild_index_module.run_state["failed"] is False
 
 
+@pytest.mark.unit
 def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_index_module):
     async def failed_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
@@ -1160,6 +1207,7 @@ def test_main_exits_with_the_failed_code_when_the_build_did_not_finish(rebuild_i
         assert rebuild_index_module.main() == 4
 
 
+@pytest.mark.unit
 def test_main_exits_with_the_failed_code_even_when_a_stop_was_asked_for_too(rebuild_index_module):
     async def failed_and_stopped_run(files_in_scope, files):
         rebuild_index_module.run_state["failed"] = True
@@ -1169,6 +1217,7 @@ def test_main_exits_with_the_failed_code_even_when_a_stop_was_asked_for_too(rebu
         assert rebuild_index_module.main() == 4
 
 
+@pytest.mark.unit
 def test_the_failed_exit_code_is_the_one_the_app_side_reads(rebuild_index_module):
     from pdf_research_assistant import rebuild_client
 
@@ -1190,6 +1239,7 @@ def _completion_response():
     return litellm.ModelResponse()
 
 
+@pytest.mark.unit
 def test_cost_kind_tells_embeddings_from_citation_reading_and_enrichment(rebuild_index_module):
     module = rebuild_index_module
 
@@ -1202,6 +1252,7 @@ def test_cost_kind_tells_embeddings_from_citation_reading_and_enrichment(rebuild
         module.enriching.reset(token)
 
 
+@pytest.mark.unit
 def test_cost_counter_adds_each_calls_cost_to_its_kind(rebuild_index_module):
     module = rebuild_index_module
     tracker = mock.Mock(lifetime_cost_usd=1.0)
@@ -1221,6 +1272,7 @@ def test_cost_counter_adds_each_calls_cost_to_its_kind(rebuild_index_module):
     assert counter.costs == pytest.approx({"embeddings": 0.30, "enrichment": 0.0, "citations": 0.50})
 
 
+@pytest.mark.unit
 def test_mark_enrichment_marks_the_calls_made_while_describing_pictures(rebuild_index_module):
     module = rebuild_index_module
     seen = []
@@ -1244,6 +1296,7 @@ def test_mark_enrichment_marks_the_calls_made_while_describing_pictures(rebuild_
     assert seen == [True, True, False]
 
 
+@pytest.mark.unit
 def test_rebuild_counting_costs_reports_what_each_kind_of_call_cost(rebuild_index_module, workspace_tmp_path, monkeypatch):
     from lmi.cost_tracker import GLOBAL_COST_TRACKER
     from paperqa.settings import Settings
@@ -1273,6 +1326,7 @@ def test_rebuild_counting_costs_reports_what_each_kind_of_call_cost(rebuild_inde
     assert GLOBAL_COST_TRACKER._callbacks == callbacks_before
 
 
+@pytest.mark.unit
 def test_rebuild_counting_costs_still_reports_the_cost_when_the_rebuild_fails(rebuild_index_module, monkeypatch):
     module = rebuild_index_module
     monkeypatch.delenv(module.rebuild_client.COST_ENV, raising=False)
@@ -1287,6 +1341,7 @@ def test_rebuild_counting_costs_still_reports_the_cost_when_the_rebuild_fails(re
     )
 
 
+@pytest.mark.unit
 def test_print_estimate_prints_the_rough_cost_of_the_pdfs_still_to_index(rebuild_index_module):
     module = rebuild_index_module
     module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
@@ -1327,6 +1382,7 @@ def _print_estimate_with(module, identical, stdout=None):
 
 
 @pytest.mark.parametrize("allowed, paper_list", [({"new.pdf"}, True), (set(), False)])
+@pytest.mark.unit
 def test_print_estimate_lists_identical_pdfs_after_the_estimate(rebuild_index_module, allowed, paper_list):
     from pdf_research_assistant.identical_pdfs import IdenticalGroup, IdenticalPdfs, describe
 
@@ -1340,6 +1396,7 @@ def test_print_estimate_lists_identical_pdfs_after_the_estimate(rebuild_index_mo
     assert f"    Already in the index: {Path('sub/_old.pdf')}" in printed
 
 
+@pytest.mark.unit
 def test_print_estimate_says_nothing_of_copies_when_there_are_none(rebuild_index_module):
     from pdf_research_assistant.identical_pdfs import IdenticalPdfs
 
@@ -1348,6 +1405,7 @@ def test_print_estimate_says_nothing_of_copies_when_there_are_none(rebuild_index
     assert printed == [rebuild_index_module.ESTIMATE_HEADING, "- line one", SENT_TO_OPENAI]
 
 
+@pytest.mark.unit
 def test_print_anyway_escapes_only_what_the_terminal_cannot_show(rebuild_index_module, monkeypatch):
     import io
 
@@ -1361,6 +1419,7 @@ def test_print_anyway_escapes_only_what_the_terminal_cannot_show(rebuild_index_m
     assert raw.getvalue().decode("cp1252") == "caf\u00e9\\a.pdf\ncaf\u00e9\\\\u4e2d.pdf\n"
 
 
+@pytest.mark.unit
 def test_print_estimate_counts_a_saved_local_model_as_free(rebuild_index_module):
     module = rebuild_index_module
 
@@ -1375,6 +1434,7 @@ def test_print_estimate_counts_a_saved_local_model_as_free(rebuild_index_module)
     assert estimate_files.call_args.kwargs["local"] is True
 
 
+@pytest.mark.unit
 def test_main_prints_the_estimate_before_the_rebuild_starts(rebuild_index_module):
     module = rebuild_index_module
     order = []
@@ -1429,6 +1489,7 @@ def _rebuild_estimate(pdfs=1, read=1, **changes):
     return RebuildEstimate(**(values | changes))
 
 
+@pytest.mark.unit
 def test_cost_counter_adds_each_responses_reported_tokens_and_a_call_to_its_kind(rebuild_index_module):
     module = rebuild_index_module
     counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
@@ -1452,6 +1513,7 @@ def test_cost_counter_adds_each_responses_reported_tokens_and_a_call_to_its_kind
     }
 
 
+@pytest.mark.unit
 def test_cost_counter_counts_a_call_whose_usage_gives_no_token_counts(rebuild_index_module):
     module = rebuild_index_module
     counter = module.CostCounter(mock.Mock(lifetime_cost_usd=0.0))
@@ -1462,6 +1524,7 @@ def test_cost_counter_counts_a_call_whose_usage_gives_no_token_counts(rebuild_in
     assert counter.usage["citations"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0}
 
 
+@pytest.mark.unit
 def test_mark_started_records_the_pdf_paperqa_begins_reading(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1481,6 +1544,7 @@ def test_mark_started_records_the_pdf_paperqa_begins_reading(rebuild_index_modul
     assert module.run_state["started"] == ["sub/a.pdf"]
 
 
+@pytest.mark.unit
 def test_mark_started_finds_the_pdf_when_it_is_passed_by_position(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1493,6 +1557,7 @@ def test_mark_started_finds_the_pdf_when_it_is_passed_by_position(rebuild_index_
     assert module.run_state["started"] == ["b.pdf"]
 
 
+@pytest.mark.unit
 def test_mark_started_keeps_a_pdf_outside_the_pdf_folder_as_given(rebuild_index_module, workspace_tmp_path):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1505,6 +1570,7 @@ def test_mark_started_keeps_a_pdf_outside_the_pdf_folder_as_given(rebuild_index_
     assert module.run_state["started"] == [(workspace_tmp_path / "elsewhere.pdf").as_posix()]
 
 
+@pytest.mark.unit
 def test_mark_started_counts_a_pdf_whose_reading_fails(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1519,6 +1585,7 @@ def test_mark_started_counts_a_pdf_whose_reading_fails(rebuild_index_module):
     assert module.run_state["started"] == ["a.pdf"]
 
 
+@pytest.mark.unit
 def test_mark_started_leaves_out_a_pdf_cancelled_before_any_answer(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1532,6 +1599,7 @@ def test_mark_started_leaves_out_a_pdf_cancelled_before_any_answer(rebuild_index
     assert module.run_state["started"] == []
 
 
+@pytest.mark.unit
 def test_mark_started_counts_a_cancelled_pdf_once_one_of_its_calls_was_answered(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1547,6 +1615,7 @@ def test_mark_started_counts_a_cancelled_pdf_once_one_of_its_calls_was_answered(
     assert module.run_state["started"] == ["a.pdf"]
 
 
+@pytest.mark.unit
 def test_mark_started_counts_a_pdf_once_however_many_of_its_calls_are_answered(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1561,6 +1630,7 @@ def test_mark_started_counts_a_pdf_once_however_many_of_its_calls_are_answered(r
     assert module.run_state["started"] == ["a.pdf"]
 
 
+@pytest.mark.unit
 def test_cost_counter_puts_no_pdf_down_as_started_for_a_call_outside_any_reading(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1571,6 +1641,7 @@ def test_cost_counter_puts_no_pdf_down_as_started_for_a_call_outside_any_reading
     assert module.run_state["started"] == []
 
 
+@pytest.mark.unit
 def test_a_pdf_turned_away_by_a_stop_is_not_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
     import anyio
 
@@ -1588,6 +1659,7 @@ def test_a_pdf_turned_away_by_a_stop_is_not_started(rebuild_index_module, worksp
     assert module.run_state["started"] == []
 
 
+@pytest.mark.unit
 def test_main_marks_pdfs_started_only_while_the_directory_index_is_built(rebuild_index_module):
     from paperqa.docs import Docs
 
@@ -1606,6 +1678,7 @@ def test_main_marks_pdfs_started_only_while_the_directory_index_is_built(rebuild
     assert Docs.aadd is original
 
 
+@pytest.mark.unit
 def test_main_puts_paperqas_reading_back_when_the_build_fails(rebuild_index_module):
     from paperqa.docs import Docs
 
@@ -1618,6 +1691,7 @@ def test_main_puts_paperqas_reading_back_when_the_build_fails(rebuild_index_modu
     assert Docs.aadd is original
 
 
+@pytest.mark.unit
 def test_paperqas_process_file_still_reads_each_pdf_with_docs_aadd_by_its_path():
     import inspect
 
@@ -1629,6 +1703,7 @@ def test_paperqas_process_file_still_reads_each_pdf_with_docs_aadd_by_its_path()
     assert list(inspect.signature(Docs.aadd).parameters)[:2] == ["self", "path"]
 
 
+@pytest.mark.unit
 def test_started_files_keeps_only_the_pdfs_to_index_that_started(rebuild_index_module):
     module = rebuild_index_module
     # PaperQA starts every PDF in scope, and skips one the index already holds.
@@ -1637,6 +1712,7 @@ def test_started_files_keeps_only_the_pdfs_to_index_that_started(rebuild_index_m
     assert module.started_files(["new.pdf", "unstarted.pdf"]) == ["new.pdf"]
 
 
+@pytest.mark.unit
 def test_the_estimate_made_before_the_run_is_kept_when_every_pdf_started(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = ["a.pdf", "b.pdf"]
@@ -1648,6 +1724,7 @@ def test_the_estimate_made_before_the_run_is_kept_when_every_pdf_started(rebuild
     estimate_files.assert_not_called()
 
 
+@pytest.mark.unit
 def test_the_estimate_is_worked_out_again_for_only_the_pdfs_that_started(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = ["a.pdf"]
@@ -1659,6 +1736,7 @@ def test_the_estimate_is_worked_out_again_for_only_the_pdfs_that_started(rebuild
     estimate_files.assert_called_once_with(module.settings, Path("papers"), ["a.pdf"], local=False)
 
 
+@pytest.mark.unit
 def test_an_estimate_that_cannot_be_worked_out_again_is_left_out(rebuild_index_module):
     module = rebuild_index_module
     module.run_state["started"] = []
@@ -1670,6 +1748,7 @@ def test_an_estimate_that_cannot_be_worked_out_again_is_left_out(rebuild_index_m
     print_mock.assert_called_once_with(f"{module.ESTIMATE_AGAIN_FAILED} gone")
 
 
+@pytest.mark.unit
 def test_estimate_record_keeps_each_parts_tokens_and_cost(rebuild_index_module):
     record = rebuild_index_module.estimate_record(_rebuild_estimate(pdfs=2))
 
@@ -1681,6 +1760,7 @@ def test_estimate_record_keeps_each_parts_tokens_and_cost(rebuild_index_module):
     }
 
 
+@pytest.mark.unit
 def test_estimate_record_leaves_the_tokens_unknown_when_no_pdf_could_be_read(rebuild_index_module):
     record = rebuild_index_module.estimate_record(
         _rebuild_estimate(pdfs=2, read=0, embedding_cost=None, citation_cost=None)
@@ -1690,6 +1770,7 @@ def test_estimate_record_leaves_the_tokens_unknown_when_no_pdf_could_be_read(reb
     assert record["citations"] == {"tokens": None, "cost": None}
 
 
+@pytest.mark.unit
 def test_estimate_record_of_nothing_to_index_is_all_zero(rebuild_index_module):
     record = rebuild_index_module.estimate_record(
         _rebuild_estimate(pdfs=0, read=0, embedding_tokens=0, citation_tokens=0, embedding_cost=0.0, citation_cost=0.0)
@@ -1698,10 +1779,12 @@ def test_estimate_record_of_nothing_to_index_is_all_zero(rebuild_index_module):
     assert record["embeddings"] == {"tokens": 0, "cost": 0.0}
 
 
+@pytest.mark.unit
 def test_estimate_record_of_no_estimate_is_none(rebuild_index_module):
     assert rebuild_index_module.estimate_record(None) is None
 
 
+@pytest.mark.unit
 def test_report_costs_writes_and_prints_the_comparison(rebuild_index_module, workspace_tmp_path, monkeypatch):
     module = rebuild_index_module
     cost_file = workspace_tmp_path / "rebuild.cost.json"
@@ -1792,6 +1875,7 @@ async def _process_file(rel_file_path, semaphore, new, stop=None):
             stop.write_text("stop", encoding="utf-8")
 
 
+@pytest.mark.unit
 def test_with_one_pdf_already_indexed_only_the_new_one_is_estimated_and_compared(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -1820,6 +1904,7 @@ def test_with_one_pdf_already_indexed_only_the_new_one_is_estimated_and_compared
     assert record["usage"]["embeddings"] == {"calls": 1, "prompt_tokens": 950, "completion_tokens": 0}
 
 
+@pytest.mark.unit
 def test_a_stopped_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
     module = rebuild_index_module
     stop = _stop_file(workspace_tmp_path, monkeypatch, exists=False)
@@ -1843,6 +1928,7 @@ def test_a_stopped_rebuild_compares_only_the_pdfs_it_started(rebuild_index_modul
     assert record["usage"]["embeddings"]["calls"] == 1
 
 
+@pytest.mark.unit
 def test_a_failed_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module, workspace_tmp_path, monkeypatch):
     module = rebuild_index_module
     _stop_file(workspace_tmp_path, monkeypatch, exists=False)
@@ -1864,6 +1950,7 @@ def test_a_failed_rebuild_compares_only_the_pdfs_it_started(rebuild_index_module
     assert record["estimate"] == module.estimate_record(again)
 
 
+@pytest.mark.unit
 def test_a_pdf_cancelled_as_its_turn_comes_after_another_failed_is_not_started(
     rebuild_index_module, workspace_tmp_path, monkeypatch
 ):
@@ -1894,6 +1981,7 @@ def test_a_pdf_cancelled_as_its_turn_comes_after_another_failed_is_not_started(
     assert record["usage"]["embeddings"]["calls"] == 0
 
 
+@pytest.mark.unit
 def test_print_estimate_returns_the_pdfs_and_the_estimate_for_the_comparison(rebuild_index_module):
     module = rebuild_index_module
     module.get_files_to_index = mock.Mock(return_value=["new.pdf"])
@@ -1926,6 +2014,7 @@ def _rebuild(fake, argv):
     return exit_code, [str(call.args[0]) for call in print_mock.call_args_list]
 
 
+@pytest.mark.unit
 def test_rebuild_library_flag_rebuilds_that_librarys_index_and_says_so_first(rebuild_with_libraries):
     fake = rebuild_with_libraries
     course_b_settings = mock.Mock(name="course b settings")
@@ -1941,6 +2030,7 @@ def test_rebuild_library_flag_rebuilds_that_librarys_index_and_says_so_first(reb
     fake.asyncio_run.assert_called_once()
 
 
+@pytest.mark.unit
 def test_rebuild_without_the_flag_uses_the_library_last_chosen_in_the_app(rebuild_with_libraries):
     fake = rebuild_with_libraries
 
@@ -1951,6 +2041,7 @@ def test_rebuild_without_the_flag_uses_the_library_last_chosen_in_the_app(rebuil
     fake.module.use_library.assert_not_called()
 
 
+@pytest.mark.unit
 def test_rebuild_unknown_library_lists_the_libraries_and_exits_with_an_error(rebuild_with_libraries):
     fake = rebuild_with_libraries
 
@@ -1970,6 +2061,7 @@ def test_rebuild_unknown_library_lists_the_libraries_and_exits_with_an_error(reb
         (["Course B"], "Course B"),
     ],
 )
+@pytest.mark.unit
 def test_rebuild_stops_at_an_argument_it_does_not_know(rebuild_with_libraries, capsys, argv, named):
     """#227: a mistyped option was ignored, and the paid rebuild started anyway."""
     fake = rebuild_with_libraries
@@ -1987,6 +2079,7 @@ def test_rebuild_stops_at_an_argument_it_does_not_know(rebuild_with_libraries, c
     fake.asyncio_run.assert_not_called()
 
 
+@pytest.mark.unit
 def test_rebuild_reads_its_arguments_from_the_command_line(rebuild_with_libraries):
     fake = rebuild_with_libraries
 
@@ -2001,6 +2094,7 @@ def test_rebuild_reads_its_arguments_from_the_command_line(rebuild_with_librarie
 # from an index it already has.
 
 
+@pytest.mark.unit
 def test_main_stops_before_the_estimate_when_the_pdf_folder_is_missing(rebuild_with_libraries, workspace_tmp_path):
     fake = rebuild_with_libraries
     fake.module.PAPER_DIR = workspace_tmp_path / "nowhere"
@@ -2015,6 +2109,7 @@ def test_main_stops_before_the_estimate_when_the_pdf_folder_is_missing(rebuild_w
     fake.asyncio_run.assert_not_called()
 
 
+@pytest.mark.unit
 def test_main_checks_the_pdf_folder_of_the_library_it_was_given(rebuild_with_libraries):
     fake = rebuild_with_libraries
     fake.course_b.paper_dir.rmdir()
@@ -2027,6 +2122,7 @@ def test_main_checks_the_pdf_folder_of_the_library_it_was_given(rebuild_with_lib
     fake.asyncio_run.assert_not_called()
 
 
+@pytest.mark.unit
 def test_main_rebuilds_a_library_whose_folder_is_there_when_the_last_chosen_ones_is_missing(
     rebuild_with_libraries, workspace_tmp_path
 ):
@@ -2039,6 +2135,7 @@ def test_main_rebuilds_a_library_whose_folder_is_there_when_the_last_chosen_ones
     fake.asyncio_run.assert_called_once()
 
 
+@pytest.mark.unit
 def test_main_builds_nothing_when_the_pdf_folder_goes_missing_during_the_estimate(rebuild_with_libraries):
     fake = rebuild_with_libraries
 
@@ -2067,6 +2164,7 @@ def _printed_before_stopping(fake, argv=()):
     return printed
 
 
+@pytest.mark.unit
 def test_main_stops_before_the_estimate_when_no_listed_pdf_is_in_the_folder(rebuild_with_libraries):
     fake = rebuild_with_libraries
     fake.module.get_files_in_scope = mock.Mock(return_value=set())
@@ -2082,6 +2180,7 @@ def test_main_stops_before_the_estimate_when_no_listed_pdf_is_in_the_folder(rebu
     fake.module.print_estimate.assert_not_called()
 
 
+@pytest.mark.unit
 def test_main_stops_before_the_estimate_when_there_is_no_paper_list_and_the_folder_has_no_pdfs(
     rebuild_with_libraries,
 ):
@@ -2098,6 +2197,7 @@ def test_main_stops_before_the_estimate_when_there_is_no_paper_list_and_the_fold
     fake.module.print_estimate.assert_not_called()
 
 
+@pytest.mark.unit
 def test_main_looks_for_pdfs_in_the_folder_of_the_library_it_was_given(rebuild_with_libraries):
     fake = rebuild_with_libraries
     fake.module.get_allowed_paths = mock.Mock(return_value=set())
@@ -2109,6 +2209,7 @@ def test_main_looks_for_pdfs_in_the_folder_of_the_library_it_was_given(rebuild_w
     assert str(fake.course_b.paper_dir) in printed[1]
 
 
+@pytest.mark.unit
 def test_main_builds_nothing_when_the_pdfs_go_missing_during_the_estimate(rebuild_with_libraries):
     fake = rebuild_with_libraries
     fake.module.get_files_in_scope = mock.Mock(side_effect=[{"paper_a.pdf"}, set()])
@@ -2119,6 +2220,7 @@ def test_main_builds_nothing_when_the_pdfs_go_missing_during_the_estimate(rebuil
     fake.module.print_estimate.assert_called_once_with({"paper_a.pdf"})
 
 
+@pytest.mark.unit
 def test_main_rebuilds_when_only_some_listed_pdfs_are_missing(rebuild_with_libraries):
     fake = rebuild_with_libraries
     fake.module.get_files_in_scope = mock.Mock(return_value={"paper_a.pdf"})

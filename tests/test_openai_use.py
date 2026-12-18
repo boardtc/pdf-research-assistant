@@ -6,6 +6,8 @@ from paperqa.settings import IndexSettings, MultimodalOptions
 
 from pdf_research_assistant import local_llm, openai_use, settings_groups
 
+pytestmark = pytest.mark.unit
+
 LOCAL = {"provider": "ollama", "address": "http://localhost:11434", "model": "a-model"}
 
 

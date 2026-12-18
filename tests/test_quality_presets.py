@@ -3,6 +3,8 @@ import pytest
 
 from pdf_research_assistant import answer_templates, grounding_modes, quality_presets, settings_groups
 
+pytestmark = pytest.mark.unit
+
 
 def test_there_are_four_presets_with_unique_names_and_the_default_is_one_of_them():
     names = [preset.name for preset in quality_presets.PRESETS]

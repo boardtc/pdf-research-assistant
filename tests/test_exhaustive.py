@@ -7,7 +7,6 @@ import os
 import pickle
 import shutil
 import sys
-import uuid
 import zlib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -21,7 +20,10 @@ from paperqa import Docs
 from paperqa.types import Doc, ParsedMedia, Text
 from PIL import Image
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from helpers import write_files_zip
+
+pytestmark = pytest.mark.unit
+
 SHARD_NAME = "pqa_index_test"
 RELEVANT_REPLY = '{"summary": "a relevant idea", "relevance_score": 7}'
 IRRELEVANT_REPLY = '{"summary": "", "relevance_score": 0}'
@@ -103,8 +105,8 @@ def _make_picture_docs(name: str, media_per_chunk: list[list[ParsedMedia]]) -> D
 
 
 def _write_files_zip(shard_dir: Path, index_files: dict[str, str]) -> None:
-    (shard_dir / "docs").mkdir(parents=True, exist_ok=True)
-    (shard_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(index_files)))
+    write_files_zip(shard_dir, index_files)
+    (shard_dir / "docs").mkdir(exist_ok=True)
 
 
 def _write_saved_docs(shard_dir: Path, filehash: str, docs: Docs) -> None:
@@ -135,17 +137,6 @@ def _settings(rate_limit: dict | None = None, model: str = "gpt-4o-mini"):
             summary_json="{citation}|{text}|{question}",
         ),
     )
-
-
-@pytest.fixture
-def workspace_tmp_path():
-    # Create a unique per-test directory under tests/.tmp/ so filesystem tests stay isolated.
-    root = PROJECT_ROOT / "tests" / ".tmp"
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / str(uuid.uuid4())
-    path.mkdir()
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture

@@ -1,5 +1,9 @@
+import pytest
+
 from pdf_research_assistant import quote_check
 from pdf_research_assistant.quote_check import PARAPHRASE_MARK, mark_unverified_quotes
+
+pytestmark = pytest.mark.unit
 
 # Text as pypdf reads it from Lang ch. 8: a line break mid-sentence and a word hyphenated across lines.
 CHUNK = (

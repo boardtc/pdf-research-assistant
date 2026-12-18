@@ -4,6 +4,8 @@ import pytest
 
 from pdf_research_assistant import scope_change
 
+pytestmark = pytest.mark.unit
+
 
 def _touch(root: Path, *names: str) -> None:
     for name in names:

@@ -155,6 +155,7 @@ def remove_one_waiting(library, names) -> list[str]:
 # One PDF disappears
 
 
+@pytest.mark.integration
 def test_a_pdf_gone_before_its_turn_is_skipped_and_named_and_the_others_are_indexed(library):
     old, new = ["old/1.pdf", "old/2.pdf"], ["new/a.pdf", "new/b.pdf", "new/c.pdf", "new/d.pdf"]
     library.add(*old)
@@ -176,6 +177,7 @@ def test_a_pdf_gone_before_its_turn_is_skipped_and_named_and_the_others_are_inde
     assert library.estimated == [sorted(new), sorted(set(new) - set(removed))]
 
 
+@pytest.mark.integration
 def test_nothing_is_said_about_skipped_pdfs_when_none_disappeared(library):
     library.add("a.pdf")
 
@@ -186,6 +188,7 @@ def test_nothing_is_said_about_skipped_pdfs_when_none_disappeared(library):
     assert not library.skipped_file.exists()
 
 
+@pytest.mark.integration
 def test_a_skipped_pdf_is_indexed_by_a_later_rebuild_once_it_is_back(library):
     library.add("a.pdf", "b.pdf")
     removed = remove_one_waiting(library, ["a.pdf", "b.pdf"])
@@ -200,6 +203,7 @@ def test_a_skipped_pdf_is_indexed_by_a_later_rebuild_once_it_is_back(library):
     assert library.skipped() == []
 
 
+@pytest.mark.integration
 def test_a_new_pdf_gone_before_paperqa_lists_the_folder_is_skipped_and_named(library):
     library.add("old.pdf")
     library.rebuild()
@@ -214,6 +218,7 @@ def test_a_new_pdf_gone_before_paperqa_lists_the_folder_is_skipped_and_named(lib
     assert library.skipped() == ["a.pdf"]
 
 
+@pytest.mark.integration
 def test_a_new_pdf_gone_during_the_estimate_is_skipped_and_named(library):
     library.add("a.pdf", "b.pdf")
     estimate = library.module.print_estimate
@@ -232,6 +237,7 @@ def test_a_new_pdf_gone_during_the_estimate_is_skipped_and_named(library):
     assert "SKIPPED: b.pdf" in lines
 
 
+@pytest.mark.integration
 def test_every_pdf_gone_before_its_turn_is_skipped_while_the_folder_is_still_there(library):
     library.add("a.pdf", "b.pdf")
 
@@ -248,6 +254,7 @@ def test_every_pdf_gone_before_its_turn_is_skipped_while_the_folder_is_still_the
     assert sorted(library.skipped()) == ["a.pdf", "b.pdf"]
 
 
+@pytest.mark.integration
 def test_a_pdf_that_failed_before_and_is_gone_at_its_turn_does_not_stay_as_failed(library):
     library.add("a.pdf", "b.pdf")
 
@@ -268,6 +275,7 @@ def test_a_pdf_that_failed_before_and_is_gone_at_its_turn_does_not_stay_as_faile
     assert sorted(library.files()) == ["b.pdf"]
 
 
+@pytest.mark.integration
 def test_a_pdf_that_cannot_be_read_but_is_still_there_still_fails(library):
     library.add("a.pdf", "b.pdf")
 
@@ -284,6 +292,7 @@ def test_a_pdf_that_cannot_be_read_but_is_still_there_still_fails(library):
     assert library.skipped() == []
 
 
+@pytest.mark.integration
 def test_an_error_that_is_not_about_a_missing_pdf_still_ends_the_rebuild(library):
     library.add("a.pdf", "b.pdf")
 
@@ -299,6 +308,7 @@ def test_an_error_that_is_not_about_a_missing_pdf_still_ends_the_rebuild(library
     assert library.skipped() == []
 
 
+@pytest.mark.integration
 def test_a_stop_still_works_after_a_pdf_was_skipped(library):
     names = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"]
     library.add(*names)
@@ -350,6 +360,7 @@ def stopped_lines(lines: list[str]) -> list[str]:
 NOT_STARTED = "Stopped at your request: {} PDFs were not started. PDFs already started were finished and saved."
 
 
+@pytest.mark.integration
 def test_a_stop_counts_only_the_pdfs_the_index_does_not_hold(library):
     list_in_name_order(library)
     old = [f"old/{number}.pdf" for number in range(6)]
@@ -369,6 +380,7 @@ def test_a_stop_counts_only_the_pdfs_the_index_does_not_hold(library):
     assert library.estimated[1:] == [["new/a.pdf", "new/b.pdf"]]
 
 
+@pytest.mark.integration
 def test_a_stop_with_only_indexed_pdfs_still_waiting_leaves_a_finished_rebuild(library):
     list_in_name_order(library)
     library.add("old/1.pdf", "old/2.pdf")
@@ -383,6 +395,7 @@ def test_a_stop_with_only_indexed_pdfs_still_waiting_leaves_a_finished_rebuild(l
     assert library.searchable() == ["new/a.pdf", "old/1.pdf", "old/2.pdf"]
 
 
+@pytest.mark.integration
 def test_a_stop_before_any_pdf_starts_counts_every_pdf_to_index_and_one_that_failed_before(library):
     library.add("fails.pdf", "old.pdf")
 
@@ -406,6 +419,7 @@ def test_a_stop_before_any_pdf_starts_counts_every_pdf_to_index_and_one_that_fai
     assert "ERROR" not in library.files().values()
 
 
+@pytest.mark.integration
 def test_a_failed_write_is_still_tried_again_when_a_pdf_was_skipped(library):
     library.add("a.pdf", "b.pdf", "c.pdf")
     removed = remove_one_waiting(library, ["a.pdf", "b.pdf", "c.pdf"])
@@ -431,6 +445,7 @@ def test_a_failed_write_is_still_tried_again_when_a_pdf_was_skipped(library):
 # The whole folder disappears
 
 
+@pytest.mark.integration
 def test_the_folder_gone_while_pdfs_are_read_stops_the_rebuild_and_keeps_what_was_indexed(library):
     library.add("a.pdf", "b.pdf", "c.pdf", "d.pdf")
 
@@ -456,6 +471,7 @@ def test_the_folder_gone_while_pdfs_are_read_stops_the_rebuild_and_keeps_what_wa
     assert json.loads(library.cost_file.read_text(encoding="utf-8"))["estimate"] is None
 
 
+@pytest.mark.integration
 def test_pdfs_skipped_before_the_folder_went_are_not_counted_as_left(library):
     library.add("a.pdf", "b.pdf", "c.pdf")
     started = []
@@ -475,6 +491,7 @@ def test_pdfs_skipped_before_the_folder_went_are_not_counted_as_left(library):
 
 
 @pytest.mark.parametrize("recurse", [True, False])
+@pytest.mark.integration
 def test_the_folder_gone_before_paperqa_lists_it_removes_nothing(library, recurse):
     library.add("a.pdf", "b.pdf")
     library.module.settings.agent.index.recurse_subdirectories = recurse
@@ -493,6 +510,7 @@ def test_the_folder_gone_before_paperqa_lists_it_removes_nothing(library, recurs
     assert not library.cost_file.exists()
 
 
+@pytest.mark.integration
 def test_the_folder_gone_before_paperqa_lists_it_is_reported_when_the_index_is_empty(library):
     library.add("a.pdf")
     library.before_listing = library.move_folder_away
@@ -503,6 +521,7 @@ def test_the_folder_gone_before_paperqa_lists_it_is_reported_when_the_index_is_e
     assert library.files() == {}
 
 
+@pytest.mark.unit
 def test_an_error_while_the_folder_is_listed_is_put_down_to_the_folder_when_it_has_gone(library):
     library.add("a.pdf", "b.pdf")
 
@@ -526,6 +545,7 @@ def test_an_error_while_the_folder_is_listed_is_put_down_to_the_folder_when_it_h
 
 
 @pytest.mark.parametrize("gone", [["a.pdf", "b.pdf", "sub/c.pdf"], ["a.pdf", "sub/c.pdf"], ["sub/c.pdf"]])
+@pytest.mark.integration
 def test_indexed_pdfs_gone_since_the_last_check_stop_the_rebuild_before_anything_is_removed(library, gone):
     library.add("a.pdf", "b.pdf", "sub/c.pdf", "deleted.pdf")
     library.rebuild()
@@ -549,6 +569,7 @@ def test_indexed_pdfs_gone_since_the_last_check_stop_the_rebuild_before_anything
     assert not library.cost_file.exists()
 
 
+@pytest.mark.integration
 def test_nothing_is_removed_when_every_pdf_the_last_check_saw_is_gone_even_if_none_was_indexed(library):
     library.add("deleted.pdf")
     library.rebuild()
@@ -562,6 +583,22 @@ def test_nothing_is_removed_when_every_pdf_the_last_check_saw_is_gone_even_if_no
     assert library.searchable() == ["deleted.pdf"]
 
 
+@pytest.mark.integration
+def test_a_new_pdf_gone_before_the_listing_still_lets_pdfs_deleted_before_the_rebuild_be_removed(library):
+    # Only PDFs already in the index stop the removal: one that was never indexed has nothing to lose.
+    library.add("a.pdf", "deleted.pdf")
+    library.rebuild()
+    library.remove("deleted.pdf")
+    library.add("new.pdf")
+    library.before_listing = lambda: library.remove("new.pdf")
+
+    code, lines = library.rebuild()
+
+    assert code == 0, "\n".join(lines)
+    assert library.searchable() == ["a.pdf"]
+
+
+@pytest.mark.integration
 def test_pdfs_deleted_before_the_rebuild_are_still_removed(library):
     library.add("a.pdf", "b.pdf", "c.pdf")
     library.rebuild()
@@ -574,6 +611,7 @@ def test_pdfs_deleted_before_the_rebuild_are_still_removed(library):
     assert library.skipped() == []
 
 
+@pytest.mark.integration
 def test_an_indexed_pdf_gone_after_the_listing_stays_until_the_next_rebuild(library):
     library.add("old.pdf")
     library.rebuild()
@@ -589,6 +627,7 @@ def test_an_indexed_pdf_gone_after_the_listing_stays_until_the_next_rebuild(libr
     assert sorted(library.files()) == ["new.pdf"]
 
 
+@pytest.mark.integration
 def test_a_rebuild_lists_the_folder_no_more_often_than_before(library):
     """The last check's listing is kept, so a paper list no longer costs a listing of its own."""
     library.add("a.pdf")
@@ -608,6 +647,7 @@ def test_a_rebuild_lists_the_folder_no_more_often_than_before(library):
 # The parts
 
 
+@pytest.mark.integration
 def test_the_files_filter_is_put_back_after_the_build(library):
     library.add("a.pdf")
     index_settings = library.module.settings.agent.index
@@ -618,6 +658,7 @@ def test_the_files_filter_is_put_back_after_the_build(library):
     assert index_settings.files_filter is original
 
 
+@pytest.mark.unit
 def test_note_listed_keeps_only_the_files_paperqa_will_index(library):
     module = library.module
     module.run_state["listed"] = set()
@@ -628,6 +669,7 @@ def test_note_listed_keeps_only_the_files_paperqa_will_index(library):
     assert module.run_state["listed"] == {"sub/a.pdf"}
 
 
+@pytest.mark.unit
 def test_note_skipped_names_a_pdf_once_and_writes_nothing_without_a_file_to_write_to(library, monkeypatch):
     module = library.module
     module.run_state["skipped"] = []
@@ -640,6 +682,7 @@ def test_note_skipped_names_a_pdf_once_and_writes_nothing_without_a_file_to_writ
     assert not library.skipped_file.exists()
 
 
+@pytest.mark.unit
 def test_note_skipped_goes_on_when_the_file_cannot_be_written(library, monkeypatch):
     module = library.module
     module.run_state["skipped"] = []
@@ -652,6 +695,7 @@ def test_note_skipped_goes_on_when_the_file_cannot_be_written(library, monkeypat
     assert module.run_state["skipped"] == ["a.pdf"]
 
 
+@pytest.mark.unit
 def test_paperqa_still_lists_the_folder_through_the_files_filter_then_removes_through_the_index():
     """What the check before removing relies on."""
     import inspect

@@ -4,6 +4,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.integration
+
 TESTS_DIR = Path(__file__).resolve().parent
 
 STUCK_MODULE_FIXTURE = """

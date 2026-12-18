@@ -5,6 +5,8 @@ from unittest import mock
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def pdf_parser_module():

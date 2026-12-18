@@ -21,8 +21,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest",
-    "pytest-cov",
+    "pytest>=9.2",
+    "pytest-cov>=7.1",
+    # 7.10 is the first that counts the processes the tests start (patch = subprocess in .coveragerc).
+    "coverage>=7.10",
 ]
 
 [project.scripts]
@@ -36,10 +38,14 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.pytest.ini_options]
-addopts = "-p no:cacheprovider"
+addopts = "-p no:cacheprovider --strict-markers"
 testpaths = ["tests"]
 norecursedirs = ["pytest-cache-files-*"]
 pythonpath = ["src"]
+# A parametrized test over an empty list fails instead of being skipped, so an empty registry can't pass unseen.
+empty_parameter_set_mark = "fail_at_collect"
+# Every test has exactly one of these types (test_pytest_config.py checks it). Run one type with: python -m pytest -m unit
 markers = [
-    "integration: indexes and searches a real tiny PDF offline; slower, skip with -m \"not integration\"",
+    "unit: one module on made-up input; no index built, no question asked, no process started, no network, files only in a temporary folder",
+    "integration: a real PaperQA index or question, a process the test starts, a local server, or Streamlit's AppTest",
 ]

@@ -26,8 +26,13 @@ CHECK_TIMEOUT_SECONDS = 5
 # without a graphics card answers one request at a time, so requests waiting their turn need much longer.
 REQUEST_TIMEOUT_SECONDS = 600
 # PaperQA asks for all of a PDF's pictures to be described at once, so on a server that takes one request at a
-# time the last of them waits for all the others.
+# time the last of them waits for all the others. The time counts from when a request is sent, waiting included, so
+# this stays long; PICTURE_REPLY_TOKENS is what keeps any one picture from taking up the server for most of it.
 PICTURE_TIMEOUT_SECONDS = 3600
+# The longest description a picture gets. Neither PaperQA nor its model client sets one, and a small model that starts
+# repeating itself wrote over 11,000 tokens until the timeout stopped it (#259). Descriptions that served took under
+# 500 tokens, and writing 1,024 takes about five minutes without a graphics card.
+PICTURE_REPLY_TOKENS = 1024
 # Passages sent in one request. PaperQA's model client sends 16, which took over three minutes without a graphics card.
 EMBEDDING_BATCH_SIZE = 4
 # How long the connection check waits for a model to load and answer.
@@ -316,6 +321,8 @@ def litellm_embedding(config: dict) -> tuple[str, dict]:
 def litellm_picture_model(config: dict) -> tuple[str, dict]:
     """Return the `enrichment_llm` and `enrichment_llm_config` PaperQA needs to describe pictures locally."""
     name, model_config = litellm_model(config)
+    # PaperQA asks for a description without a length, so the limit goes with every request to this server.
+    model_config["model_list"][0]["litellm_params"]["max_tokens"] = PICTURE_REPLY_TOKENS
     return name, model_config | {"router_kwargs": {"timeout": PICTURE_TIMEOUT_SECONDS}}
 
 

@@ -6,14 +6,17 @@ import pytest
 from pdf_research_assistant import prompt_hooks
 
 
+@pytest.mark.unit
 def test_the_example_before_answer_prompt_is_accepted():
     assert prompt_hooks.PRE_PROMPT_CHECK(prompt_hooks.PRE_PROMPT_EXAMPLE) == prompt_hooks.PRE_PROMPT_EXAMPLE
 
 
+@pytest.mark.unit
 def test_a_before_answer_prompt_keeps_its_text_without_surrounding_space():
     assert prompt_hooks.PRE_PROMPT_CHECK("  List the terms in: {question}\n") == "List the terms in: {question}"
 
 
+@pytest.mark.unit
 def test_a_before_answer_prompt_may_leave_the_question_out():
     assert prompt_hooks.PRE_PROMPT_CHECK("Name three review articles on this topic.") == (
         "Name three review articles on this topic."
@@ -21,20 +24,24 @@ def test_a_before_answer_prompt_may_leave_the_question_out():
 
 
 @pytest.mark.parametrize("value", ["", "   \n "])
+@pytest.mark.unit
 def test_an_empty_before_answer_prompt_means_off(value):
     assert prompt_hooks.PRE_PROMPT_CHECK(value) == ""
 
 
+@pytest.mark.unit
 def test_literal_braces_are_allowed_when_doubled():
     assert prompt_hooks.PRE_PROMPT_CHECK("Use {{curly}} braces for {question}") == "Use {{curly}} braces for {question}"
 
 
 @pytest.mark.parametrize("value", [None, 3, ["{question}"]])
+@pytest.mark.unit
 def test_a_before_answer_prompt_must_be_text(value):
     with pytest.raises(ValueError, match="Expected text"):
         prompt_hooks.PRE_PROMPT_CHECK(value)
 
 
+@pytest.mark.unit
 def test_a_before_answer_prompt_has_a_length_limit():
     limit = prompt_hooks.PRE_PROMPT_CHECK.limit
 
@@ -44,17 +51,20 @@ def test_a_before_answer_prompt_has_a_length_limit():
 
 
 @pytest.mark.parametrize("value", ["Summarise {answer}", "Terms in {question} and {context}", "{0} first"])
+@pytest.mark.unit
 def test_a_before_answer_prompt_may_only_use_the_question(value):
     with pytest.raises(ValueError, match=r"\{question\}"):
         prompt_hooks.PRE_PROMPT_CHECK(value)
 
 
 @pytest.mark.parametrize("value", ["A { left open", "A } on its own", "{question!z}"])
+@pytest.mark.unit
 def test_a_before_answer_prompt_with_broken_braces_is_refused(value):
     with pytest.raises(ValueError, match="braces"):
         prompt_hooks.PRE_PROMPT_CHECK(value)
 
 
+@pytest.mark.unit
 def test_writing_a_before_answer_prompt_sets_paperqa_s_pre_prompt():
     settings = Settings()
 
@@ -64,6 +74,7 @@ def test_writing_a_before_answer_prompt_sets_paperqa_s_pre_prompt():
     assert prompt_hooks.read_pre_prompt(settings) == "List the terms in: {question}"
 
 
+@pytest.mark.unit
 def test_writing_an_empty_before_answer_prompt_turns_paperqa_s_pre_prompt_off():
     settings = Settings()
     settings.prompts.pre = "Something"
@@ -74,10 +85,12 @@ def test_writing_an_empty_before_answer_prompt_turns_paperqa_s_pre_prompt_off():
     assert prompt_hooks.read_pre_prompt(settings) == ""
 
 
+@pytest.mark.unit
 def test_paperqa_has_no_pre_prompt_by_default():
     assert prompt_hooks.read_pre_prompt(Settings()) == ""
 
 
+@pytest.mark.unit
 def test_every_accepted_prompt_formats_the_way_paperqa_formats_it():
     # Docs.aquery formats the pre-prompt with the question alone.
     for text in (prompt_hooks.PRE_PROMPT_EXAMPLE, "No question here", "Use {{braces}} with {question}"):
@@ -105,6 +118,7 @@ def _ask_with_fake_model(settings):
     return calls, session.raw_answer
 
 
+@pytest.mark.integration
 def test_paperqa_sends_the_before_answer_prompt_with_the_system_prompt_and_passes_its_reply_on():
     settings = Settings()
     settings.prompts.system = "Grounding system prompt"
@@ -117,6 +131,7 @@ def test_paperqa_sends_the_before_answer_prompt_with_the_system_prompt_and_passe
     assert "Extra background information: <pre reply>" in calls[1][1][1]
 
 
+@pytest.mark.integration
 def test_paperqa_s_after_answer_prompt_still_loses_the_answer():
     # The reason prompts.post is not offered. If this fails, PaperQA has changed and post may now be usable.
     settings = Settings()
@@ -128,6 +143,7 @@ def test_paperqa_s_after_answer_prompt_still_loses_the_answer():
     assert answer == "<post reply>\n\n<post reply>"
 
 
+@pytest.mark.unit
 def test_the_after_answer_note_names_paperqa_s_setting_and_why_it_is_not_offered():
     assert "prompts.post" in prompt_hooks.POST_PROMPT_NOTE
     assert "replaces the answer" in prompt_hooks.POST_PROMPT_NOTE

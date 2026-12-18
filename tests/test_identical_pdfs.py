@@ -8,6 +8,8 @@ import pytest
 from pdf_research_assistant import identical_pdfs, rebuild_estimate
 from pdf_research_assistant.identical_pdfs import Comparison, IdenticalGroup, IdenticalPdfs
 
+pytestmark = pytest.mark.unit
+
 
 def _pdf(folder: Path, name: str, content: bytes) -> str:
     path = folder / name

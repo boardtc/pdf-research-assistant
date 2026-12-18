@@ -12,6 +12,8 @@ from paperqa.types import Context, Doc, ParsedMedia, PQASession, Text
 
 from pdf_research_assistant import query_client
 
+pytestmark = pytest.mark.unit
+
 
 def _stub_settings():
     return SimpleNamespace(

@@ -1,11 +1,8 @@
 import importlib
 import os
-import pickle
 import shutil
 import subprocess
 import sys
-import uuid
-import zlib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -14,6 +11,8 @@ import pytest
 # The real PaperQA classes, kept before the fixtures below swap the paperqa modules for stand-ins.
 from paperqa.settings import ParsingSettings as RealParsingSettings
 from paperqa.settings import Settings as RealSettings
+
+from helpers import write_files_zip
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,9 +34,7 @@ class _CaptureSettings(_CaptureConfig):
 
 def _write_files_zip(index_dir: Path, shard_name: str, payload: dict) -> None:
     shard_dir = index_dir / shard_name
-    shard_dir.mkdir(parents=True, exist_ok=True)
-    data = zlib.compress(pickle.dumps(payload))
-    (shard_dir / "files.zip").write_bytes(data)
+    write_files_zip(shard_dir, payload)
     _write_texts(shard_dir, payload)
 
 
@@ -46,17 +43,6 @@ def _write_texts(shard_dir: Path, payload: dict) -> None:
     (shard_dir / "docs").mkdir(exist_ok=True)
     for status in set(payload.values()) - {"ERROR"}:
         (shard_dir / "docs" / f"{status}.zip").touch()
-
-
-@pytest.fixture
-def workspace_tmp_path():
-    # Create a unique per-test directory under tests/.tmp/ so filesystem tests stay isolated.
-    root = PROJECT_ROOT / "tests" / ".tmp"
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / str(uuid.uuid4())
-    path.mkdir()
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture
@@ -117,6 +103,7 @@ def bootstrap_module(workspace_tmp_path):
             sys.modules.pop("pdf_research_assistant.bootstrap", None)
 
 
+@pytest.mark.unit
 def test_bootstrap_loads_only_the_projects_own_env_file(bootstrap_module):
     bootstrap_module.load_dotenv.assert_called_once_with(PROJECT_ROOT / ".env")
 
@@ -147,6 +134,7 @@ def copy_in_a_project(tmp_path):
     return SimpleNamespace(folder=copy, run=run)
 
 
+@pytest.mark.integration
 def test_importing_bootstrap_ignores_an_env_file_in_a_folder_above_the_project(copy_in_a_project):
     # A script, because python-dotenv then searches up from bootstrap.py's own folder.
     script = copy_in_a_project.folder / "check.py"
@@ -166,6 +154,7 @@ def test_importing_bootstrap_ignores_an_env_file_in_a_folder_above_the_project(c
     assert output[-1] == "None"
 
 
+@pytest.mark.integration
 def test_litellm_does_not_load_an_env_file_from_a_folder_above_the_project(copy_in_a_project):
     # LiteLLM loads a .env of its own accord when imported. Under `python -c`, a debugger or coverage the search
     # starts from the current folder.
@@ -174,6 +163,7 @@ def test_litellm_does_not_load_an_env_file_from_a_folder_above_the_project(copy_
     assert copy_in_a_project.run("-c", code).splitlines()[-1] == "None None"
 
 
+@pytest.mark.integration
 def test_importing_bootstrap_reads_the_projects_own_env_file_and_keeps_variables_already_set(copy_in_a_project):
     (copy_in_a_project.folder / ".env").write_text(
         "OPENAI_API_KEY=own-key\nPAPER_DIR=own-papers\nINDEX_DIR=own-index\n", encoding="utf-8"
@@ -188,6 +178,7 @@ def test_importing_bootstrap_reads_the_projects_own_env_file_and_keeps_variables
     assert output.splitlines()[-1] == "own-key own-papers set-index"
 
 
+@pytest.mark.unit
 def test_sanitize_proxy_environment_leaves_environment_unchanged_when_no_proxy_variables_are_set(bootstrap_module):
     with mock.patch.dict(os.environ, {}, clear=True):
         bootstrap_module.sanitize_proxy_environment()
@@ -197,12 +188,14 @@ def test_sanitize_proxy_environment_leaves_environment_unchanged_when_no_proxy_v
     assert "ALL_PROXY" not in os.environ
 
 
+@pytest.mark.unit
 def test_sanitize_proxy_environment_keeps_proxy_when_value_is_not_a_loopback_blackhole(bootstrap_module):
     with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://proxy.example.com:8080"}, clear=True):
         bootstrap_module.sanitize_proxy_environment()
         assert os.environ["HTTP_PROXY"] == "http://proxy.example.com:8080"
 
 
+@pytest.mark.unit
 def test_sanitize_proxy_environment_removes_http_proxy_when_it_points_at_loopback_port_9(bootstrap_module):
     with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9"}, clear=True):
         bootstrap_module.sanitize_proxy_environment()
@@ -210,6 +203,7 @@ def test_sanitize_proxy_environment_removes_http_proxy_when_it_points_at_loopbac
     assert "HTTP_PROXY" not in os.environ
 
 
+@pytest.mark.unit
 def test_sanitize_proxy_environment_removes_https_proxy_when_it_points_at_loopback_port_9(bootstrap_module):
     with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://localhost:9"}, clear=True):
         bootstrap_module.sanitize_proxy_environment()
@@ -217,6 +211,7 @@ def test_sanitize_proxy_environment_removes_https_proxy_when_it_points_at_loopba
     assert "HTTPS_PROXY" not in os.environ
 
 
+@pytest.mark.unit
 def test_sanitize_proxy_environment_removes_all_proxy_when_it_points_at_loopback_port_9(bootstrap_module):
     with mock.patch.dict(os.environ, {"ALL_PROXY": "http://[::1]:9"}, clear=True):
         bootstrap_module.sanitize_proxy_environment()
@@ -224,6 +219,7 @@ def test_sanitize_proxy_environment_removes_all_proxy_when_it_points_at_loopback
     assert "ALL_PROXY" not in os.environ
 
 
+@pytest.mark.unit
 def test_env_path_returns_expanded_env_value_when_variable_is_set(bootstrap_module):
     env = {"TEST_PATH_VAR": "~/docs"}
     expected = Path("/tmp/test-user/docs")
@@ -239,6 +235,7 @@ def test_env_path_returns_expanded_env_value_when_variable_is_set(bootstrap_modu
     assert result == expected
 
 
+@pytest.mark.unit
 def test_env_path_returns_default_when_variable_is_missing_and_default_is_provided(bootstrap_module, workspace_tmp_path):
     default_path = workspace_tmp_path / "fallback"
 
@@ -248,12 +245,14 @@ def test_env_path_returns_default_when_variable_is_missing_and_default_is_provid
     assert result == default_path
 
 
+@pytest.mark.unit
 def test_env_path_raises_config_error_when_variable_is_missing_and_required_is_true(bootstrap_module):
     with mock.patch.dict(os.environ, {}, clear=True):
         with pytest.raises(RuntimeError, match="TEST_PATH_VAR is not set. Configure it in .env or your environment"):
             bootstrap_module.env_path("TEST_PATH_VAR", required=True)
 
 
+@pytest.mark.unit
 def test_env_path_raises_basic_error_when_variable_is_missing_and_no_default_or_required_flag_is_given(
     bootstrap_module,
 ):
@@ -262,6 +261,7 @@ def test_env_path_raises_basic_error_when_variable_is_missing_and_no_default_or_
             bootstrap_module.env_path("TEST_PATH_VAR")
 
 
+@pytest.mark.unit
 def test_manifest_exists_returns_true_when_manifest_file_exists(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\npaper.pdf\n", encoding="utf-8")
@@ -269,12 +269,14 @@ def test_manifest_exists_returns_true_when_manifest_file_exists(bootstrap_module
     assert bootstrap_module.manifest_exists(manifest_path) is True
 
 
+@pytest.mark.unit
 def test_load_allowed_manifest_paths_returns_empty_set_when_manifest_file_is_missing(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "missing.csv"
 
     assert bootstrap_module.load_allowed_manifest_paths(manifest_path) == set()
 
 
+@pytest.mark.unit
 def test_load_allowed_manifest_paths_loads_a_single_manifest_path_in_normalized_form(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\npaper.pdf\n", encoding="utf-8")
@@ -282,6 +284,7 @@ def test_load_allowed_manifest_paths_loads_a_single_manifest_path_in_normalized_
     assert bootstrap_module.load_allowed_manifest_paths(manifest_path) == {"paper.pdf"}
 
 
+@pytest.mark.unit
 def test_load_allowed_manifest_paths_normalizes_slashes_to_a_stable_relative_form(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\nfolder/paper.pdf\n", encoding="utf-8")
@@ -289,6 +292,7 @@ def test_load_allowed_manifest_paths_normalizes_slashes_to_a_stable_relative_for
     assert bootstrap_module.load_allowed_manifest_paths(manifest_path) == {"folder/paper.pdf"}
 
 
+@pytest.mark.unit
 def test_load_allowed_manifest_paths_skips_rows_without_file_location_values(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\n\npaper.pdf\n", encoding="utf-8")
@@ -296,6 +300,7 @@ def test_load_allowed_manifest_paths_skips_rows_without_file_location_values(boo
     assert bootstrap_module.load_allowed_manifest_paths(manifest_path) == {"paper.pdf"}
 
 
+@pytest.mark.unit
 def test_get_allowed_paths_returns_manifest_paths_for_current_configuration(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\nfolder/paper.pdf\n", encoding="utf-8")
@@ -303,12 +308,14 @@ def test_get_allowed_paths_returns_manifest_paths_for_current_configuration(boot
     assert bootstrap_module.get_allowed_paths(manifest_path) == {"folder/paper.pdf"}
 
 
+@pytest.mark.unit
 def test_normalize_relative_pdf_path_converts_backslashes_to_forward_slashes(bootstrap_module):
     result = bootstrap_module.normalize_relative_pdf_path(r"folder\paper.pdf")
 
     assert result == "folder/paper.pdf"
 
 
+@pytest.mark.unit
 def test_use_manifest_returns_true_when_manifest_contains_at_least_one_allowed_path(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     manifest_path.write_text("file_location\npaper.pdf\n", encoding="utf-8")
@@ -316,6 +323,7 @@ def test_use_manifest_returns_true_when_manifest_contains_at_least_one_allowed_p
     assert bootstrap_module.use_manifest(manifest_path) is True
 
 
+@pytest.mark.unit
 def test_normalize_file_location_strips_paper_dir_prefix_from_absolute_path(bootstrap_module):
     paper_dir = Path(r"C:\papers")
 
@@ -324,24 +332,28 @@ def test_normalize_file_location_strips_paper_dir_prefix_from_absolute_path(boot
     assert result == "folder/paper.pdf"
 
 
+@pytest.mark.unit
 def test_normalize_file_location_preserves_relative_path_when_paper_dir_prefix_is_not_present(bootstrap_module):
     result = bootstrap_module.normalize_file_location("folder/paper.pdf", paper_dir=Path(r"C:\papers"))
 
     assert result == "folder/paper.pdf"
 
 
+@pytest.mark.unit
 def test_only_manifest_allows_pdf_when_manifest_is_not_configured(bootstrap_module):
     # Mock manifest lookup so this test exercises the "all PDFs allowed" branch directly.
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.only_manifest("folder/paper.pdf") is True
 
 
+@pytest.mark.unit
 def test_only_manifest_rejects_non_pdf_when_manifest_is_not_configured(bootstrap_module):
     # Mock manifest lookup so this test exercises the extension filter branch directly.
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.only_manifest("folder/paper.txt") is False
 
 
+@pytest.mark.unit
 def test_only_manifest_allows_path_present_in_manifest_when_manifest_scope_is_enabled(bootstrap_module):
     # Mock manifest lookup so this test exercises the relative-path membership branch directly.
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value={"folder/paper.pdf"}):
@@ -350,6 +362,7 @@ def test_only_manifest_allows_path_present_in_manifest_when_manifest_scope_is_en
             assert bootstrap_module.only_manifest(Path(r"C:\papers\folder\paper.pdf")) is True
 
 
+@pytest.mark.unit
 def test_only_manifest_rejects_path_absent_from_manifest_when_manifest_scope_is_enabled(bootstrap_module):
     # Mock manifest lookup so this test exercises the negative membership branch directly.
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value={"folder/paper.pdf"}):
@@ -358,10 +371,12 @@ def test_only_manifest_rejects_path_absent_from_manifest_when_manifest_scope_is_
             assert bootstrap_module.only_manifest(Path(r"C:\papers\folder\other.pdf")) is False
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_returns_zero_when_index_directory_does_not_exist(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.get_indexed_doc_count(workspace_tmp_path / "missing-index") == 0
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_ignores_unreadable_index_files_and_continues_scanning(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     bad_shard = index_dir / "bad"
@@ -374,6 +389,7 @@ def test_get_indexed_doc_count_ignores_unreadable_index_files_and_continues_scan
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_skips_entries_marked_as_failed_documents(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(
@@ -390,6 +406,7 @@ def test_get_indexed_doc_count_skips_entries_marked_as_failed_documents(bootstra
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_counts_all_normalized_documents_when_manifest_scope_is_disabled(
     bootstrap_module, workspace_tmp_path
 ):
@@ -401,6 +418,7 @@ def test_get_indexed_doc_count_counts_all_normalized_documents_when_manifest_sco
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 2
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_counts_only_documents_present_in_allowed_manifest_paths(
     bootstrap_module, workspace_tmp_path
 ):
@@ -412,6 +430,7 @@ def test_get_indexed_doc_count_counts_only_documents_present_in_allowed_manifest
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_deduplicates_same_document_seen_in_multiple_index_files(
     bootstrap_module, workspace_tmp_path
 ):
@@ -424,6 +443,7 @@ def test_get_indexed_doc_count_deduplicates_same_document_seen_in_multiple_index
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_leaves_out_the_saved_answers_beside_the_indexes(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "one", {"paper.pdf": "OK"})
@@ -434,6 +454,7 @@ def test_get_indexed_doc_count_leaves_out_the_saved_answers_beside_the_indexes(b
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_active_index_dir_returns_current_settings_shard_path(bootstrap_module, workspace_tmp_path):
     fake_settings = SimpleNamespace(
         agent=SimpleNamespace(index=SimpleNamespace(index_directory=workspace_tmp_path / "index", name=None)),
@@ -446,6 +467,7 @@ def test_get_active_index_dir_returns_current_settings_shard_path(bootstrap_modu
     fake_settings.get_index_name.assert_called_once_with()
 
 
+@pytest.mark.unit
 def test_get_active_index_dir_uses_the_name_given_to_paperqa(bootstrap_module, workspace_tmp_path):
     fake_settings = SimpleNamespace(
         agent=SimpleNamespace(index=SimpleNamespace(index_directory=workspace_tmp_path, name="pqa_index_kept")),
@@ -455,6 +477,7 @@ def test_get_active_index_dir_uses_the_name_given_to_paperqa(bootstrap_module, w
     assert bootstrap_module.get_active_index_dir(fake_settings) == workspace_tmp_path / "pqa_index_kept"
 
 
+@pytest.mark.unit
 def test_get_files_to_index_does_not_read_the_folder_again_when_given_what_it_holds(bootstrap_module, workspace_tmp_path):
     with mock.patch.object(bootstrap_module, "get_files_in_scope") as read_folder:
         files = bootstrap_module.get_files_to_index(
@@ -465,6 +488,7 @@ def test_get_files_to_index_does_not_read_the_folder_again_when_given_what_it_ho
     read_folder.assert_not_called()
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_normalizes_absolute_indexed_paths_before_manifest_comparison(
     bootstrap_module, workspace_tmp_path
 ):
@@ -480,6 +504,7 @@ def test_get_indexed_doc_count_normalizes_absolute_indexed_paths_before_manifest
             assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_returns_zero_when_every_indexed_entry_is_failed_or_out_of_scope(
     bootstrap_module, workspace_tmp_path
 ):
@@ -498,6 +523,7 @@ def test_get_indexed_doc_count_returns_zero_when_every_indexed_entry_is_failed_o
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 0
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_reads_direct_files_zip_when_index_dir_is_a_single_active_shard(
     bootstrap_module, workspace_tmp_path
 ):
@@ -508,12 +534,14 @@ def test_get_indexed_doc_count_reads_direct_files_zip_when_index_dir_is_a_single
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_failed_files_returns_empty_list_when_index_directory_does_not_exist(
     bootstrap_module, workspace_tmp_path
 ):
     assert bootstrap_module.get_failed_files(workspace_tmp_path / "missing-index") == []
 
 
+@pytest.mark.unit
 def test_get_failed_files_ignores_unreadable_index_files_and_continues_scanning(
     bootstrap_module, workspace_tmp_path
 ):
@@ -526,6 +554,7 @@ def test_get_failed_files_ignores_unreadable_index_files_and_continues_scanning(
     assert bootstrap_module.get_failed_files(index_dir) == ["failed.pdf"]
 
 
+@pytest.mark.unit
 def test_get_failed_files_collects_failed_file_locations_from_index_payloads(
     bootstrap_module, workspace_tmp_path
 ):
@@ -539,6 +568,7 @@ def test_get_failed_files_collects_failed_file_locations_from_index_payloads(
     assert bootstrap_module.get_failed_files(index_dir) == ["failed.pdf"]
 
 
+@pytest.mark.unit
 def test_get_failed_files_reads_direct_files_zip_when_index_dir_is_a_single_active_shard(
     bootstrap_module, workspace_tmp_path
 ):
@@ -548,6 +578,7 @@ def test_get_failed_files_reads_direct_files_zip_when_index_dir_is_a_single_acti
     assert bootstrap_module.get_failed_files(index_dir) == ["failed.pdf"]
 
 
+@pytest.mark.unit
 def test_get_failed_files_skips_successfully_indexed_documents(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "one", {"ok.pdf": "OK"})
@@ -555,6 +586,7 @@ def test_get_failed_files_skips_successfully_indexed_documents(bootstrap_module,
     assert bootstrap_module.get_failed_files(index_dir) == []
 
 
+@pytest.mark.unit
 def test_get_failed_files_deduplicates_repeated_failed_file_locations(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "one", {"failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID})
@@ -563,6 +595,7 @@ def test_get_failed_files_deduplicates_repeated_failed_file_locations(bootstrap_
     assert bootstrap_module.get_failed_files(index_dir) == ["failed.pdf"]
 
 
+@pytest.mark.unit
 def test_get_failed_files_returns_failed_file_locations_in_sorted_order(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(
@@ -577,6 +610,7 @@ def test_get_failed_files_returns_failed_file_locations_in_sorted_order(bootstra
     assert bootstrap_module.get_failed_files(index_dir) == ["alpha.pdf", "zeta.pdf"]
 
 
+@pytest.mark.unit
 def test_build_settings_uses_shared_model_name_for_llm_summary_and_agent_llm(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     index_dir = workspace_tmp_path / "index"
@@ -601,12 +635,14 @@ def test_build_settings_uses_shared_model_name_for_llm_summary_and_agent_llm(boo
     assert settings.agent.index.files_filter is bootstrap_module.only_manifest
 
 
+@pytest.mark.unit
 def test_build_settings_uses_custom_pdf_parser_with_fallback(bootstrap_module):
     settings = bootstrap_module.build_settings()
 
     assert settings.parsing.parse_pdf is bootstrap_module.parse_pdf_with_fallback
 
 
+@pytest.mark.unit
 def test_build_settings_draws_pictures_sharper_than_paperqa_does(bootstrap_module):
     settings = bootstrap_module.build_settings()
 
@@ -614,10 +650,12 @@ def test_build_settings_draws_pictures_sharper_than_paperqa_does(bootstrap_modul
     assert settings.parsing.reader_config == {"chunk_chars": 5000, "overlap": 250, "dpi": 150}
 
 
+@pytest.mark.unit
 def test_the_chunk_size_and_overlap_built_with_are_paperqas_own():
     assert RealParsingSettings().reader_config == {"chunk_chars": 5000, "overlap": 250}
 
 
+@pytest.mark.unit
 def test_picture_sharpness_leaves_the_index_name_alone():
     """Existing indexes stay in use: PaperQA does not name an index after the picture sharpness."""
     plain = RealSettings()
@@ -626,6 +664,7 @@ def test_picture_sharpness_leaves_the_index_name_alone():
     assert sharper.get_index_name() == plain.get_index_name()
 
 
+@pytest.mark.unit
 def test_build_settings_uses_manifest_path_when_manifest_exists(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
 
@@ -638,6 +677,7 @@ def test_build_settings_uses_manifest_path_when_manifest_exists(bootstrap_module
     assert settings.agent.index.manifest_file == manifest_path
 
 
+@pytest.mark.unit
 def test_build_settings_omits_manifest_path_when_manifest_does_not_exist(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
 
@@ -650,6 +690,7 @@ def test_build_settings_omits_manifest_path_when_manifest_does_not_exist(bootstr
     assert settings.agent.index.manifest_file is None
 
 
+@pytest.mark.unit
 def test_get_model_settings_uses_the_hosted_model_when_no_local_llm_is_saved(bootstrap_module):
     with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=None):
         name, config = bootstrap_module.get_model_settings()
@@ -659,6 +700,7 @@ def test_get_model_settings_uses_the_hosted_model_when_no_local_llm_is_saved(boo
     assert config == {}
 
 
+@pytest.mark.unit
 def test_get_model_settings_uses_the_saved_local_llm(bootstrap_module):
     saved = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
     with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=saved):
@@ -669,6 +711,7 @@ def test_get_model_settings_uses_the_saved_local_llm(bootstrap_module):
     assert "rate_limit" not in config
 
 
+@pytest.mark.unit
 def test_build_settings_sends_all_three_model_roles_to_the_saved_local_llm(bootstrap_module):
     saved = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
     with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=saved):
@@ -681,6 +724,7 @@ def test_build_settings_sends_all_three_model_roles_to_the_saved_local_llm(boots
     assert len({id(config) for config in configs}) == 3
 
 
+@pytest.mark.unit
 def test_build_settings_points_the_embedding_and_picture_models_at_the_saved_local_servers(bootstrap_module):
     local = {"provider": "ollama", "address": "http://localhost:11434", "model": "embedder"}
     bootstrap_module.saved_settings.save_value("embedding", local)
@@ -695,6 +739,7 @@ def test_build_settings_points_the_embedding_and_picture_models_at_the_saved_loc
     assert settings.embedding_config["model_list"][0]["litellm_params"]["num_ctx"] >= 20000 / 3
 
 
+@pytest.mark.unit
 def test_build_settings_gives_an_ollama_answer_model_room_for_its_passages(bootstrap_module):
     saved = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
     with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=saved):
@@ -704,6 +749,7 @@ def test_build_settings_gives_an_ollama_answer_model_room_for_its_passages(boots
         assert config["model_list"][0]["litellm_params"]["num_ctx"] == 8192
 
 
+@pytest.mark.unit
 def test_build_settings_applies_the_default_rate_profile_to_each_model_role(bootstrap_module):
     settings = bootstrap_module.build_settings()
 
@@ -716,6 +762,7 @@ def test_build_settings_applies_the_default_rate_profile_to_each_model_role(boot
     assert settings.answer.max_concurrent_requests == profile.requests_at_once
 
 
+@pytest.mark.unit
 def test_build_settings_applies_the_saved_rate_profile_over_the_default(bootstrap_module):
     bootstrap_module.saved_settings.save_value("rate_profile", "Low limits")
 
@@ -728,6 +775,7 @@ def test_build_settings_applies_the_saved_rate_profile_over_the_default(bootstra
     assert settings.answer.max_concurrent_requests == profile.requests_at_once
 
 
+@pytest.mark.unit
 def test_build_settings_applies_the_profile_to_a_saved_local_llm(bootstrap_module):
     saved = {"provider": "ollama", "address": "http://localhost:11434", "model": "llama3.2"}
     with mock.patch.object(bootstrap_module.local_llm, "load_config", return_value=saved):
@@ -737,6 +785,7 @@ def test_build_settings_applies_the_profile_to_a_saved_local_llm(bootstrap_modul
     assert settings.summary_llm_config["model_list"][0]["model_name"] == "ollama/llama3.2"
 
 
+@pytest.mark.unit
 def test_build_settings_applies_the_choices_saved_in_the_sidebar(bootstrap_module):
     with mock.patch.object(bootstrap_module.saved_settings, "apply") as apply_saved:
         settings = bootstrap_module.build_settings()
@@ -744,6 +793,7 @@ def test_build_settings_applies_the_choices_saved_in_the_sidebar(bootstrap_modul
     apply_saved.assert_called_once_with(settings)
 
 
+@pytest.mark.unit
 def test_build_settings_applies_a_saved_preset_with_a_number_changed_afterwards_on_top(bootstrap_module):
     bootstrap_module.saved_settings.save_value("evidence_k", 7)
     bootstrap_module.saved_settings.save_value("quality_preset", "Fast")
@@ -765,10 +815,12 @@ def _write_manifest(workspace_tmp_path, *paths):
     return manifest_path
 
 
+@pytest.mark.unit
 def test_the_paper_list_and_subfolders_are_in_scope_unless_saved_otherwise(bootstrap_module):
     assert bootstrap_module.saved_scope() == ("manifest", True)
 
 
+@pytest.mark.unit
 def test_saved_scope_reads_the_saved_sidebar_choices(bootstrap_module):
     bootstrap_module.saved_settings.save_value("manifest_scope", "all")
     bootstrap_module.saved_settings.save_value("recurse_subdirectories", False)
@@ -776,6 +828,7 @@ def test_saved_scope_reads_the_saved_sidebar_choices(bootstrap_module):
     assert bootstrap_module.saved_scope() == ("all", False)
 
 
+@pytest.mark.unit
 def test_get_allowed_paths_follows_the_saved_choice_to_leave_out_the_paper_list(bootstrap_module, workspace_tmp_path):
     manifest_path = _write_manifest(workspace_tmp_path, "a.pdf")
     bootstrap_module.saved_settings.save_value("manifest_scope", "all")
@@ -784,6 +837,7 @@ def test_get_allowed_paths_follows_the_saved_choice_to_leave_out_the_paper_list(
     assert bootstrap_module.use_manifest(manifest_path) is False
 
 
+@pytest.mark.unit
 def test_get_allowed_paths_leaves_out_pdfs_in_subfolders_when_they_are_not_searched(bootstrap_module, workspace_tmp_path):
     manifest_path = _write_manifest(workspace_tmp_path, "a.pdf", "sub/b.pdf")
     bootstrap_module.saved_settings.save_value("recurse_subdirectories", False)
@@ -791,6 +845,7 @@ def test_get_allowed_paths_leaves_out_pdfs_in_subfolders_when_they_are_not_searc
     assert bootstrap_module.get_allowed_paths(manifest_path) == {"a.pdf"}
 
 
+@pytest.mark.unit
 def test_manifest_paths_in_scope_can_be_asked_for_choices_that_are_not_saved(bootstrap_module, workspace_tmp_path):
     manifest_path = _write_manifest(workspace_tmp_path, "a.pdf", "sub/b.pdf")
 
@@ -799,6 +854,7 @@ def test_manifest_paths_in_scope_can_be_asked_for_choices_that_are_not_saved(boo
     assert bootstrap_module.manifest_paths_in_scope("all", True, manifest_path) == set()
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_leaves_out_pdfs_in_subfolders_when_they_are_not_searched(
     bootstrap_module, workspace_tmp_path
 ):
@@ -809,6 +865,7 @@ def test_get_indexed_doc_count_leaves_out_pdfs_in_subfolders_when_they_are_not_s
     assert bootstrap_module.get_indexed_doc_count(index_dir) == 1
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_counts_subfolders_when_they_are_searched(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "one", {"a.pdf": "OK", r"sub\b.pdf": "OK"})
@@ -816,6 +873,7 @@ def test_get_indexed_doc_count_counts_subfolders_when_they_are_searched(bootstra
     assert bootstrap_module.get_indexed_doc_count(index_dir) == 2
 
 
+@pytest.mark.unit
 def test_get_indexed_doc_count_counts_all_pdfs_when_the_paper_list_is_left_out(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "one", {"a.pdf": "OK", "b.pdf": "OK"})
@@ -826,10 +884,12 @@ def test_get_indexed_doc_count_counts_all_pdfs_when_the_paper_list_is_left_out(b
         assert bootstrap_module.get_indexed_doc_count(index_dir) == 2
 
 
+@pytest.mark.unit
 def test_build_settings_searches_subfolders_unless_saved_otherwise(bootstrap_module):
     assert bootstrap_module.build_settings().agent.index.recurse_subdirectories is True
 
 
+@pytest.mark.unit
 def test_build_settings_applies_the_saved_scope_to_paperqa_s_index_settings(bootstrap_module, workspace_tmp_path):
     manifest_path = workspace_tmp_path / "manifest.csv"
     bootstrap_module.saved_settings.save_value("manifest_scope", "all")
@@ -843,6 +903,7 @@ def test_build_settings_applies_the_saved_scope_to_paperqa_s_index_settings(boot
     assert settings.agent.index.recurse_subdirectories is False
 
 
+@pytest.mark.unit
 def test_get_index_entries_lists_every_entry_including_failed_ones_whatever_the_scope(
     bootstrap_module, workspace_tmp_path
 ):
@@ -868,12 +929,14 @@ def index_missing_a_text(bootstrap_module, workspace_tmp_path):
         yield folder
 
 
+@pytest.mark.unit
 def test_files_without_text_are_those_listed_as_indexed_with_no_stored_text(bootstrap_module, index_missing_a_text):
     files = {"kept.pdf": "hash-k", "lost.pdf": "hash-l", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID}
 
     assert bootstrap_module.files_without_text(index_missing_a_text, files) == {"lost.pdf"}
 
 
+@pytest.mark.unit
 def test_files_without_text_are_all_the_indexed_ones_when_the_folder_of_texts_is_missing(
     bootstrap_module, index_missing_a_text
 ):
@@ -883,6 +946,7 @@ def test_files_without_text_are_all_the_indexed_ones_when_the_folder_of_texts_is
     assert bootstrap_module.files_without_text(index_missing_a_text, files) == {"kept.pdf"}
 
 
+@pytest.mark.unit
 def test_a_pdf_without_its_text_counts_as_not_indexed_everywhere(bootstrap_module, index_missing_a_text):
     in_scope = {"kept.pdf", "lost.pdf", "failed.pdf"}
     papers = index_missing_a_text.parent
@@ -894,10 +958,12 @@ def test_a_pdf_without_its_text_counts_as_not_indexed_everywhere(bootstrap_modul
     assert bootstrap_module.get_failed_files(index_missing_a_text) == ["failed.pdf"]
 
 
+@pytest.mark.unit
 def test_a_pdf_without_its_text_is_not_among_those_still_searched_out_of_scope(bootstrap_module, index_missing_a_text):
     assert bootstrap_module.get_out_of_scope_files(index_missing_a_text, index_missing_a_text, {"x.pdf"}) == ["kept.pdf"]
 
 
+@pytest.mark.unit
 def test_get_index_entries_skips_unreadable_index_files(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     (index_dir / "bad").mkdir(parents=True)
@@ -916,21 +982,24 @@ def test_get_index_entries_skips_unreadable_index_files(bootstrap_module, worksp
         ({}, 0),
     ],
 )
+@pytest.mark.unit
 def test_count_when_every_pdf_failed_is_zero_unless_the_index_holds_only_failures(
     bootstrap_module, workspace_tmp_path, entries, expected
 ):
     index_dir = workspace_tmp_path / "pqa_index_1"
     index_dir.mkdir()
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    write_files_zip(index_dir, entries)
     _write_texts(index_dir, entries)
 
     assert bootstrap_module.count_when_every_pdf_failed(index_dir) == expected
 
 
+@pytest.mark.unit
 def test_count_when_every_pdf_failed_is_zero_when_there_is_no_index(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.count_when_every_pdf_failed(workspace_tmp_path / "missing") == 0
 
 
+@pytest.mark.unit
 def test_get_index_entries_is_empty_when_there_is_no_index(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.get_index_entries(workspace_tmp_path / "missing") == set()
 
@@ -942,6 +1011,7 @@ def _make_papers(paper_dir: Path, *names: str) -> None:
         path.write_bytes(b"%PDF-1.4")
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_lists_every_pdf_in_the_folder_and_its_subfolders_when_there_is_no_index(
     bootstrap_module, workspace_tmp_path
 ):
@@ -955,6 +1025,7 @@ def test_get_unindexed_files_lists_every_pdf_in_the_folder_and_its_subfolders_wh
         ]
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_leaves_out_pdfs_the_index_lists_failed_ones_included(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "kept.pdf", "failed.pdf", "sub/kept.pdf", "new.pdf")
@@ -962,13 +1033,14 @@ def test_get_unindexed_files_leaves_out_pdfs_the_index_lists_failed_ones_include
     index_dir.mkdir(parents=True)
     # PaperQA lists files by their path under the PDF folder, with Windows separators on Windows.
     entries = {"kept.pdf": "OK", "failed.pdf": bootstrap_module.FAILED_DOCUMENT_ADD_ID, r"sub\kept.pdf": "OK"}
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    write_files_zip(index_dir, entries)
     _write_texts(index_dir, entries)
 
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.get_unindexed_files(index_dir, paper_dir) == ["new.pdf"]
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_looks_only_at_pdfs_the_manifest_lists(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "listed.pdf", "sub/listed.pdf", "unlisted.pdf")
@@ -980,6 +1052,7 @@ def test_get_unindexed_files_looks_only_at_pdfs_the_manifest_lists(bootstrap_mod
         ]
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_skips_an_unreadable_index_file_list(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "paper.pdf")
@@ -991,6 +1064,7 @@ def test_get_unindexed_files_skips_an_unreadable_index_file_list(bootstrap_modul
         assert bootstrap_module.get_unindexed_files(index_dir, paper_dir) == ["paper.pdf"]
 
 
+@pytest.mark.unit
 def test_get_files_to_index_lists_new_pdfs_and_failed_ones_still_in_scope(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "kept.pdf", "failed.pdf", "new.pdf")
@@ -999,21 +1073,24 @@ def test_get_files_to_index_lists_new_pdfs_and_failed_ones_still_in_scope(bootst
     failed = bootstrap_module.FAILED_DOCUMENT_ADD_ID
     # gone.pdf failed once and has since left the folder, so a rebuild does not retry it.
     entries = {"kept.pdf": "OK", "failed.pdf": failed, "gone.pdf": failed}
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    write_files_zip(index_dir, entries)
     _write_texts(index_dir, entries)
 
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=set()):
         assert bootstrap_module.get_files_to_index(index_dir, paper_dir) == ["failed.pdf", "new.pdf"]
 
 
+@pytest.mark.unit
 def test_get_files_to_index_is_empty_when_the_pdf_folder_does_not_exist(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.get_files_to_index(workspace_tmp_path / "index", workspace_tmp_path / "missing") == []
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_is_empty_when_the_pdf_folder_does_not_exist(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.get_unindexed_files(workspace_tmp_path / "index", workspace_tmp_path / "missing") == []
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_reads_the_manifest_once_however_many_pdfs_there_are(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "a.pdf", "b.pdf", "c.pdf")
@@ -1024,6 +1101,7 @@ def test_get_unindexed_files_reads_the_manifest_once_however_many_pdfs_there_are
     allowed.assert_called_once_with()
 
 
+@pytest.mark.unit
 def test_get_unindexed_files_leaves_out_subfolders_when_they_are_not_searched(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "top.pdf", "sub/deeper.pdf")
@@ -1033,6 +1111,7 @@ def test_get_unindexed_files_leaves_out_subfolders_when_they_are_not_searched(bo
         assert bootstrap_module.get_unindexed_files(workspace_tmp_path / "index", paper_dir) == ["top.pdf"]
 
 
+@pytest.mark.unit
 def test_build_settings_keeps_the_index_synced_with_the_folder_so_a_rebuild_removes_pdfs_out_of_scope(
     bootstrap_module,
 ):
@@ -1045,6 +1124,7 @@ def test_build_settings_keeps_the_index_synced_with_the_folder_so_a_rebuild_remo
     assert "sync_with_paper_directory" not in vars(index)
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_lists_indexed_pdfs_in_subfolders_once_they_are_not_searched(
     bootstrap_module, workspace_tmp_path
 ):
@@ -1059,6 +1139,7 @@ def test_get_out_of_scope_files_lists_indexed_pdfs_in_subfolders_once_they_are_n
         assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", paper_dir) == ["sub/deeper.pdf"]
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_is_empty_while_every_indexed_pdf_is_in_scope(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "top.pdf", "sub/deeper.pdf", "new.pdf")
@@ -1070,6 +1151,7 @@ def test_get_out_of_scope_files_is_empty_while_every_indexed_pdf_is_in_scope(boo
         assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", paper_dir) == []
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_lists_indexed_pdfs_the_paper_list_leaves_out(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "listed.pdf", "unlisted.pdf")
@@ -1081,6 +1163,7 @@ def test_get_out_of_scope_files_lists_indexed_pdfs_the_paper_list_leaves_out(boo
         assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", paper_dir) == ["unlisted.pdf"]
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_lists_indexed_pdfs_no_longer_in_the_folder(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "kept.pdf")
@@ -1091,6 +1174,7 @@ def test_get_out_of_scope_files_lists_indexed_pdfs_no_longer_in_the_folder(boots
         assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", paper_dir) == ["deleted.pdf"]
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_leaves_out_pdfs_that_failed_to_index(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "top.pdf", "sub/failed.pdf")
@@ -1104,6 +1188,7 @@ def test_get_out_of_scope_files_leaves_out_pdfs_that_failed_to_index(bootstrap_m
         assert bootstrap_module.get_out_of_scope_files(index_dir / "pqa_index_x", paper_dir) == []
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_skips_an_unreadable_index_file_list(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "paper.pdf")
@@ -1115,6 +1200,7 @@ def test_get_out_of_scope_files_skips_an_unreadable_index_file_list(bootstrap_mo
         assert bootstrap_module.get_out_of_scope_files(index_dir, paper_dir) == []
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_is_empty_when_there_is_no_index(bootstrap_module, workspace_tmp_path):
     paper_dir = workspace_tmp_path / "papers"
     _make_papers(paper_dir, "paper.pdf")
@@ -1122,6 +1208,7 @@ def test_get_out_of_scope_files_is_empty_when_there_is_no_index(bootstrap_module
     assert bootstrap_module.get_out_of_scope_files(workspace_tmp_path / "missing", paper_dir) == []
 
 
+@pytest.mark.unit
 def test_get_out_of_scope_files_is_empty_when_the_pdf_folder_does_not_exist(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     _write_files_zip(index_dir, "pqa_index_x", {"a.pdf": "OK"})
@@ -1137,6 +1224,7 @@ def _second_library(bootstrap_module, workspace_tmp_path, paper_list=""):
     )
 
 
+@pytest.mark.unit
 def test_first_start_makes_the_env_setup_the_library_using_the_existing_index(bootstrap_module, workspace_tmp_path):
     assert bootstrap_module.LIBRARY == bootstrap_module.FIRST_LIBRARY
     assert bootstrap_module.PAPER_DIR == workspace_tmp_path / "papers"
@@ -1146,6 +1234,7 @@ def test_first_start_makes_the_env_setup_the_library_using_the_existing_index(bo
     assert not (workspace_tmp_path / "index").exists()
 
 
+@pytest.mark.unit
 def test_importing_reads_the_library_in_use(bootstrap_module, workspace_tmp_path):
     library = _second_library(bootstrap_module, workspace_tmp_path)
     sys.modules.pop("pdf_research_assistant.bootstrap", None)
@@ -1158,6 +1247,7 @@ def test_importing_reads_the_library_in_use(bootstrap_module, workspace_tmp_path
     assert module.MANIFEST_PATH is None
 
 
+@pytest.mark.unit
 def test_build_settings_for_a_library_uses_its_folder_paper_list_and_index(bootstrap_module, workspace_tmp_path):
     listed = workspace_tmp_path / "b.csv"
     listed.write_text("file_location\nweek 1/reading/a.pdf\n", encoding="utf-8")
@@ -1173,6 +1263,7 @@ def test_build_settings_for_a_library_uses_its_folder_paper_list_and_index(boots
     assert not index.files_filter(library.paper_dir / "week 1" / "other.pdf")
 
 
+@pytest.mark.unit
 def test_build_settings_for_a_library_without_paper_list_takes_every_pdf(bootstrap_module, workspace_tmp_path):
     library = _second_library(bootstrap_module, workspace_tmp_path)
 
@@ -1183,6 +1274,7 @@ def test_build_settings_for_a_library_without_paper_list_takes_every_pdf(bootstr
     assert not settings.agent.index.files_filter(library.paper_dir / "notes.txt")
 
 
+@pytest.mark.unit
 def test_use_library_points_every_lookup_at_that_library(bootstrap_module, workspace_tmp_path):
     library = _second_library(bootstrap_module, workspace_tmp_path)
     (library.paper_dir / "week 1" / "reading" / "a.pdf").write_bytes(b"%PDF")
@@ -1205,6 +1297,7 @@ def test_use_library_points_every_lookup_at_that_library(bootstrap_module, works
     assert bootstrap_module.get_unindexed_files(workspace_tmp_path / "index" / "none") == ["first.pdf"]
 
 
+@pytest.mark.unit
 def test_a_library_without_paper_list_reads_as_no_manifest(bootstrap_module, workspace_tmp_path):
     (workspace_tmp_path / "manifest.csv").write_text("file_location\nfirst.pdf\n", encoding="utf-8")
     bootstrap_module.use_library(_second_library(bootstrap_module, workspace_tmp_path))
@@ -1214,6 +1307,7 @@ def test_a_library_without_paper_list_reads_as_no_manifest(bootstrap_module, wor
     assert bootstrap_module.build_settings().agent.index.manifest_file is None
 
 
+@pytest.mark.unit
 def test_reload_library_takes_up_a_switch_saved_by_another_process(bootstrap_module, workspace_tmp_path):
     library = _second_library(bootstrap_module, workspace_tmp_path)
 
@@ -1221,10 +1315,12 @@ def test_reload_library_takes_up_a_switch_saved_by_another_process(bootstrap_mod
     assert bootstrap_module.PAPER_DIR == library.paper_dir
 
 
+@pytest.mark.unit
 def test_from_env_gives_the_same_first_library_as_bootstrap(bootstrap_module):
     assert bootstrap_module.libraries.from_env() == bootstrap_module.FIRST_LIBRARY
 
 
+@pytest.mark.unit
 def test_importing_uses_the_library_the_command_line_named_without_changing_the_saved_one(
     bootstrap_module, workspace_tmp_path
 ):
@@ -1252,15 +1348,17 @@ def test_importing_uses_the_library_the_command_line_named_without_changing_the_
         (set(), {"here.pdf"}, []),
     ],
 )
+@pytest.mark.unit
 def test_get_missing_listed_files_names_the_rows_in_scope_without_a_pdf(bootstrap_module, listed, in_scope, expected):
     with mock.patch.object(bootstrap_module, "get_allowed_paths", return_value=listed):
         assert bootstrap_module.get_missing_listed_files(in_scope) == expected
 
 
+@pytest.mark.unit
 def test_files_in_scope_already_listed_are_not_read_from_the_folder_again(bootstrap_module, workspace_tmp_path):
     index_dir = workspace_tmp_path / "index"
     index_dir.mkdir()
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps({"old.pdf": "h1"})))
+    write_files_zip(index_dir, {"old.pdf": "h1"})
     _write_texts(index_dir, {"old.pdf": "h1"})
 
     with mock.patch.object(bootstrap_module, "get_files_in_scope") as listing:

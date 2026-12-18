@@ -4,6 +4,8 @@ import pytest
 
 from pdf_research_assistant import answer_templates, grounding_modes
 
+pytestmark = pytest.mark.unit
+
 
 def test_modes_have_unique_names_and_the_default_is_one_of_them():
     names = [mode.name for mode in grounding_modes.MODES]

@@ -11,6 +11,8 @@ import pytest
 
 from pdf_research_assistant import answer_templates, grounding_modes, quality_presets, rate_profiles, research_presets
 
+pytestmark = pytest.mark.unit
+
 
 class _ContextManagerStub:
     def __enter__(self):

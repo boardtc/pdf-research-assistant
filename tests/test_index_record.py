@@ -6,6 +6,8 @@ import pytest
 
 from pdf_research_assistant import index_folders, index_record, settings_groups
 
+pytestmark = pytest.mark.unit
+
 
 def _real_settings(paper_dir: Path):
     from paperqa import Settings

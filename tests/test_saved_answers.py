@@ -50,12 +50,14 @@ def failing_saves(monkeypatch):
     return plan
 
 
+@pytest.mark.unit
 def test_build_record_keeps_the_passages_settings_and_time_given():
     record = saved_answers.build_record([{"name": "P"}], {"index": "i"}, "2026-11-24T14:05:00+00:00")
 
     assert record == {"asked_at": "2026-11-24T14:05:00+00:00", "contexts": [{"name": "P"}], "settings": {"index": "i"}}
 
 
+@pytest.mark.unit
 def test_build_record_stamps_the_time_now_when_none_is_given():
     record = saved_answers.build_record([], None)
 
@@ -64,10 +66,12 @@ def test_build_record_stamps_the_time_now_when_none_is_given():
     assert record["asked_at"][19] in "+-"
 
 
+@pytest.mark.unit
 def test_answers_folder_is_paperqas_answers_index_inside_the_index_folder(tmp_path):
     assert saved_answers.answers_folder(tmp_path) == tmp_path / "answers"
 
 
+@pytest.mark.integration
 def test_a_saved_answer_is_found_again_with_the_apps_record(tmp_path):
     response = _response()
 
@@ -92,6 +96,7 @@ def test_a_saved_answer_is_found_again_with_the_apps_record(tmp_path):
     assert (tmp_path / "answers" / "files.zip").exists()
 
 
+@pytest.mark.integration
 def test_search_looks_through_answers_as_well_as_questions_best_match_first(tmp_path):
     _save(tmp_path, _response("What is photosynthesis?", "Plants turn light into sugar."))
     _save(tmp_path, _response("Why is the sky blue?", "Scattering of light by air."))
@@ -103,10 +108,12 @@ def test_search_looks_through_answers_as_well_as_questions_best_match_first(tmp_
     assert found["searched"] == 3
 
 
+@pytest.mark.integration
 def test_search_finds_nothing_when_no_answer_has_been_kept(tmp_path):
     assert saved_answers.search(tmp_path, "sky") == {"text": "sky", "answers": [], "searched": 0}
 
 
+@pytest.mark.integration
 def test_search_shows_the_best_matches_only(tmp_path):
     for number in range(3):
         _save(tmp_path, _response(f"Question {number} about light?", f"Answer {number}."))
@@ -114,6 +121,7 @@ def test_search_shows_the_best_matches_only(tmp_path):
     assert len(saved_answers.search(tmp_path, "light", top_n=2)["answers"]) == 2
 
 
+@pytest.mark.integration
 def test_two_answers_with_the_same_text_come_back_once(tmp_path):
     # PaperQA names each stored file after the answer text, so the later answer replaces the earlier one's file.
     _save(tmp_path, _response("First?", "I cannot answer."))
@@ -125,6 +133,7 @@ def test_two_answers_with_the_same_text_come_back_once(tmp_path):
     assert [answer["id"] for answer in found["answers"]] == [str(second.session.id)]
 
 
+@pytest.mark.integration
 def test_search_raises_when_paperqa_cannot_read_the_search(tmp_path):
     _save(tmp_path, _response())
 
@@ -132,6 +141,7 @@ def test_search_raises_when_paperqa_cannot_read_the_search(tmp_path):
         saved_answers.search(tmp_path, "sky AND")
 
 
+@pytest.mark.integration
 def test_paperqas_own_search_still_reads_the_answers_kept_here(tmp_path):
     response = _response()
     _save(tmp_path, response)
@@ -143,6 +153,7 @@ def test_paperqas_own_search_still_reads_the_answers_kept_here(tmp_path):
     ]
 
 
+@pytest.mark.integration
 def test_answers_kept_by_paperqa_itself_are_found_without_the_apps_record(tmp_path):
     response = _response()
 
@@ -159,6 +170,7 @@ def test_answers_kept_by_paperqa_itself_are_found_without_the_apps_record(tmp_pa
     )
 
 
+@pytest.mark.integration
 def test_a_save_that_fails_is_tried_again_and_the_answer_kept(tmp_path, failing_saves):
     failing_saves["left"] = 1
 
@@ -169,6 +181,7 @@ def test_a_save_that_fails_is_tried_again_and_the_answer_kept(tmp_path, failing_
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1
 
 
+@pytest.mark.integration
 def test_a_failed_save_lets_go_of_the_folders_writer_lock(tmp_path, failing_saves, monkeypatch):
     # A writer whose save failed kept the lock, so the next save in the folder waited on it for hours.
     # With one try for the lock, a lock still held fails the next save at once instead.
@@ -183,6 +196,7 @@ def test_a_failed_save_lets_go_of_the_folders_writer_lock(tmp_path, failing_save
     assert saved_answers.search(tmp_path, "answer")["searched"] == 2
 
 
+@pytest.mark.integration
 def test_a_save_that_fails_after_committing_keeps_the_answer_once(tmp_path, failing_saves):
     failing_saves.update(left=1, after_commit=True)
     response = _response()
@@ -194,6 +208,7 @@ def test_a_save_that_fails_after_committing_keeps_the_answer_once(tmp_path, fail
     assert str(response.session.id) in asyncio.run(saved_answers.open_index(tmp_path).index_files)
 
 
+@pytest.mark.integration
 def test_a_save_that_fails_again_while_finishing_after_committing_keeps_the_answer_once(tmp_path, failing_saves):
     # Windows can fail the save that finishes a committed answer too; it used to give up on the answer then.
     failing_saves.update(left=2, after_commit=True)
@@ -206,6 +221,7 @@ def test_a_save_that_fails_again_while_finishing_after_committing_keeps_the_answ
     assert str(response.session.id) in asyncio.run(saved_answers.open_index(tmp_path).index_files)
 
 
+@pytest.mark.integration
 def test_a_save_that_keeps_failing_gives_up_and_says_why(tmp_path, failing_saves, monkeypatch):
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     failing_saves["left"] = saved_answers.SAVE_ATTEMPTS
@@ -217,16 +233,19 @@ def test_a_save_that_keeps_failing_gives_up_and_says_why(tmp_path, failing_saves
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
+@pytest.mark.unit
 def test_save_answer_says_why_an_answer_could_not_be_kept_without_raising(tmp_path):
     with mock.patch.object(saved_answers, "add_answer", side_effect=OSError("disk full")):
         assert saved_answers.save_answer(tmp_path, _response(), _record()) == "OSError: disk full"
 
 
 @pytest.mark.parametrize("stored", [None, "text", {}, {"session": "text"}])
+@pytest.mark.unit
 def test_describe_stored_skips_anything_that_is_not_a_paperqa_answer(stored):
     assert saved_answers.describe_stored(stored) is None
 
 
+@pytest.mark.unit
 def test_describe_stored_falls_back_to_the_plain_answer_and_defaults():
     described = saved_answers.describe_stored({"session": {"answer": "Plain"}, "app": "not a record"})
 
@@ -241,6 +260,7 @@ def test_describe_stored_falls_back_to_the_plain_answer_and_defaults():
     }
 
 
+@pytest.mark.unit
 def test_search_skips_stored_files_that_are_not_answers(tmp_path):
     async def found(*_args):
         return [{"other": 1}, {"session": {"id": "a", "answer": "A"}}], 2
@@ -261,10 +281,12 @@ def _picture_record(*media_lists):
     return saved_answers.build_record(contexts, {"index": "pqa_index_x", "values": []}, "2026-11-24T14:05:00+00:00")
 
 
+@pytest.mark.unit
 def test_pictures_folder_is_inside_the_answers_folder(tmp_path):
     assert saved_answers.pictures_folder(tmp_path) == tmp_path / "answers" / "pictures"
 
 
+@pytest.mark.unit
 def test_keep_pictures_stores_each_distinct_picture_once_and_names_it_in_the_record(tmp_path):
     other = b"another page"
     record = _picture_record(
@@ -285,6 +307,7 @@ def test_keep_pictures_stores_each_distinct_picture_once_and_names_it_in_the_rec
     assert record["contexts"][0]["media"][0]["image"] == PICTURE_TEXT
 
 
+@pytest.mark.unit
 def test_keep_pictures_leaves_media_without_a_readable_picture_as_it_is(tmp_path):
     media = [{"kind": "table", "text": "| a |", "image": ""}, {"url": "https://example.org/f.png"}, {"image": "not base64!"}]
     record = _picture_record(media, [])
@@ -301,6 +324,7 @@ def test_keep_pictures_leaves_media_without_a_readable_picture_as_it_is(tmp_path
     assert not saved_answers.pictures_folder(tmp_path).exists()
 
 
+@pytest.mark.unit
 def test_keep_pictures_does_not_write_a_picture_that_is_already_kept(tmp_path):
     folder = saved_answers.pictures_folder(tmp_path)
     folder.mkdir(parents=True)
@@ -313,6 +337,7 @@ def test_keep_pictures_does_not_write_a_picture_that_is_already_kept(tmp_path):
     assert [path.name for path in folder.iterdir()] == [PICTURE_NAME]
 
 
+@pytest.mark.unit
 def test_keep_pictures_accepts_a_picture_another_save_kept_at_the_same_moment(tmp_path):
     folder = saved_answers.pictures_folder(tmp_path)
 
@@ -328,6 +353,7 @@ def test_keep_pictures_accepts_a_picture_another_save_kept_at_the_same_moment(tm
     assert [path.name for path in folder.iterdir()] == [PICTURE_NAME]
 
 
+@pytest.mark.unit
 def test_keep_pictures_raises_when_a_picture_cannot_be_written_and_leaves_no_part_file(tmp_path):
     with mock.patch.object(saved_answers.os, "replace", side_effect=OSError("disk full")):
         with pytest.raises(OSError, match="disk full"):
@@ -336,6 +362,7 @@ def test_keep_pictures_raises_when_a_picture_cannot_be_written_and_leaves_no_par
     assert list(saved_answers.pictures_folder(tmp_path).iterdir()) == []
 
 
+@pytest.mark.integration
 def test_a_saved_answer_keeps_its_pictures_beside_it_and_is_found_with_their_names(tmp_path):
     _save(tmp_path, _response(), _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
 
@@ -347,6 +374,7 @@ def test_a_saved_answer_keeps_its_pictures_beside_it_and_is_found_with_their_nam
     assert PICTURE_TEXT not in stored
 
 
+@pytest.mark.integration
 def test_an_answer_whose_picture_cannot_be_kept_is_not_saved(tmp_path):
     with mock.patch.object(saved_answers.os, "replace", side_effect=OSError("disk full")):
         error = saved_answers.save_answer(tmp_path, _response(), _picture_record([{"image": PICTURE_TEXT}]))
@@ -355,6 +383,7 @@ def test_an_answer_whose_picture_cannot_be_kept_is_not_saved(tmp_path):
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
+@pytest.mark.integration
 def test_an_answer_saved_with_its_pictures_inline_still_comes_back_with_them(tmp_path):
     # Answers saved before pictures were kept apart carry each picture in the record itself.
     record = _picture_record([{"page": 1, "image": PICTURE_TEXT}])
@@ -366,11 +395,13 @@ def test_an_answer_saved_with_its_pictures_inline_still_comes_back_with_them(tmp
 
 
 @pytest.mark.parametrize("name", ["../secret", "a" * 63, "A" * 64, "", None])
+@pytest.mark.unit
 def test_load_picture_refuses_a_name_that_is_not_a_kept_picture(tmp_path, name):
     with pytest.raises(ValueError):
         saved_answers.load_picture(tmp_path, name)
 
 
+@pytest.mark.unit
 def test_load_picture_raises_when_the_picture_is_gone(tmp_path):
     with pytest.raises(FileNotFoundError):
         saved_answers.load_picture(tmp_path, PICTURE_NAME)
@@ -389,6 +420,7 @@ OTHER_PICTURE = b"another picture"
 OTHER_PICTURE_NAME = hashlib.sha256(OTHER_PICTURE).hexdigest()
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_takes_it_out_of_paperqas_index_and_leaves_the_others(tmp_path):
     gone = _response("Why is the sky blue?", "Scattering of light.")
     kept = _response("Why is grass green?", "Chlorophyll reflects green light.")
@@ -407,6 +439,7 @@ def test_deleting_an_answer_takes_it_out_of_paperqas_index_and_leaves_the_others
     assert len(_stored_files(tmp_path)) == len(files_before) - 1
 
 
+@pytest.mark.integration
 def test_paperqas_own_delete_leaves_an_answer_counted_which_is_why_the_app_deletes_by_phrase(tmp_path):
     # If this starts failing, PaperQA's remove_from_index works on its own and delete_from_search can go.
     response = _response()
@@ -423,6 +456,7 @@ def test_paperqas_own_delete_leaves_an_answer_counted_which_is_why_the_app_delet
     assert asyncio.run(saved_answers.open_index(tmp_path).count) == 2
 
 
+@pytest.mark.integration
 def test_paperqas_own_save_cannot_save_an_empty_list_which_is_why_the_app_saves_it_itself(tmp_path):
     # If this starts failing, save_empty_list can go.
     response = _response()
@@ -437,6 +471,7 @@ def test_paperqas_own_save_cannot_save_an_empty_list_which_is_why_the_app_saves_
         asyncio.run(remove())
 
 
+@pytest.mark.integration
 def test_deleting_the_last_answer_leaves_an_empty_index_that_can_be_searched_and_saved_to(tmp_path):
     response = _response()
     _save(tmp_path, response)
@@ -449,6 +484,7 @@ def test_deleting_the_last_answer_leaves_an_empty_index_that_can_be_searched_and
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_kept_by_paperqa_itself_works_too(tmp_path):
     response = _response()
     with mock.patch.object(saved_answers, "StoredAnswer", lambda **_data: response):
@@ -459,6 +495,7 @@ def test_deleting_an_answer_kept_by_paperqa_itself_works_too(tmp_path):
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_that_is_no_longer_kept_changes_nothing(tmp_path):
     response = _response()
     _save(tmp_path, response)
@@ -468,6 +505,7 @@ def test_deleting_an_answer_that_is_no_longer_kept_changes_nothing(tmp_path):
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1
 
 
+@pytest.mark.integration
 def test_deleting_one_of_two_answers_with_the_same_text_deletes_both(tmp_path):
     # They share one stored file, so the other could not be shown once that file is gone.
     first = _response("First?", "I cannot answer.")
@@ -485,6 +523,7 @@ def test_deleting_one_of_two_answers_with_the_same_text_deletes_both(tmp_path):
     assert set(index_files) == {str(other.session.id)}
 
 
+@pytest.mark.integration
 def test_count_sharing_counts_the_other_answers_with_the_same_text(tmp_path):
     first = _response("First?", "I cannot answer.")
     second = _response("Second?", "I cannot answer.")
@@ -498,10 +537,12 @@ def test_count_sharing_counts_the_other_answers_with_the_same_text(tmp_path):
     assert saved_answers.count_sharing(tmp_path, "not-a-kept-answer") == 0
 
 
+@pytest.mark.integration
 def test_count_sharing_is_nought_when_no_answer_has_been_kept(tmp_path):
     assert saved_answers.count_sharing(tmp_path, "a") == 0
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_removes_its_own_pictures_and_keeps_those_another_answer_shows(tmp_path):
     other_text = base64.b64encode(OTHER_PICTURE).decode("ascii")
     gone = _response("Why is the sky blue?", "Scattering of light.")
@@ -515,6 +556,7 @@ def test_deleting_an_answer_removes_its_own_pictures_and_keeps_those_another_ans
     assert saved_answers.load_picture(tmp_path, OTHER_PICTURE_NAME) == OTHER_PICTURE
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_keeps_every_picture_when_another_answer_cannot_be_read(tmp_path):
     # Which pictures the other answer shows cannot be told, so none is removed rather than one it shows.
     gone = _response("Why is the sky blue?", "Scattering of light.")
@@ -535,6 +577,7 @@ def test_deleting_an_answer_keeps_every_picture_when_another_answer_cannot_be_re
     assert asyncio.run(saved_answers.open_index(tmp_path).count) == 1
 
 
+@pytest.mark.integration
 def test_deleting_an_answer_whose_stored_file_is_gone_still_takes_it_out_of_the_index(tmp_path):
     response = _response()
     _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
@@ -548,6 +591,7 @@ def test_deleting_an_answer_whose_stored_file_is_gone_still_takes_it_out_of_the_
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
 
 
+@pytest.mark.integration
 def test_a_picture_that_cannot_be_removed_is_left_and_the_answer_still_deleted(tmp_path):
     response = _response()
     _save(tmp_path, response, _picture_record([{"page": 1, "image": PICTURE_TEXT}]))
@@ -559,6 +603,7 @@ def test_a_picture_that_cannot_be_removed_is_left_and_the_answer_still_deleted(t
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
 
 
+@pytest.mark.unit
 def test_remove_picture_deletes_the_named_picture_and_ignores_one_already_gone(tmp_path):
     saved_answers.write_picture(saved_answers.pictures_folder(tmp_path), PICTURE)
 
@@ -568,6 +613,7 @@ def test_remove_picture_deletes_the_named_picture_and_ignores_one_already_gone(t
     assert _kept_pictures(tmp_path) == []
 
 
+@pytest.mark.integration
 def test_a_delete_that_fails_says_why_and_leaves_the_answer_in_place(tmp_path, monkeypatch):
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
@@ -586,6 +632,7 @@ def test_a_delete_that_fails_says_why_and_leaves_the_answer_in_place(tmp_path, m
     assert _kept_pictures(tmp_path) == [PICTURE_NAME]
 
 
+@pytest.mark.integration
 def test_an_answer_whose_stored_file_is_held_open_is_still_deleted_and_the_file_reported_left(tmp_path):
     # Found in the app: Windows refused to delete the stored file while another program held it open, after
     # the answer had left the search, and the app said the answer was still kept.
@@ -606,6 +653,7 @@ def test_an_answer_whose_stored_file_is_held_open_is_still_deleted_and_the_file_
     assert set(asyncio.run(saved_answers.open_index(tmp_path).index_files)) == {str(kept.session.id)}
 
 
+@pytest.mark.integration
 def test_an_answer_out_of_the_search_is_still_deleted_when_paperqa_cannot_finish_removing_it(tmp_path):
     gone = _response()
     kept = _response("Other?", "Another answer.")
@@ -623,6 +671,7 @@ def test_an_answer_out_of_the_search_is_still_deleted_when_paperqa_cannot_finish
     assert len(_stored_files(tmp_path)) == 2
 
 
+@pytest.mark.integration
 def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_files_cannot_be_saved(
     tmp_path, monkeypatch
 ):
@@ -636,6 +685,7 @@ def test_an_answer_out_of_the_search_is_still_deleted_when_the_list_of_kept_file
     assert saved_answers.search(tmp_path, "sky")["searched"] == 0
 
 
+@pytest.mark.integration
 def test_saving_the_list_of_kept_files_after_a_delete_is_tried_again(tmp_path, failing_saves, monkeypatch):
     # Windows now and then fails a save for a moment (#116); one such failure is not worth reporting.
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
@@ -656,6 +706,7 @@ def test_saving_the_list_of_kept_files_after_a_delete_is_tried_again(tmp_path, f
     assert saved_answers.search(tmp_path, "answer")["searched"] == 1
 
 
+@pytest.mark.integration
 def test_a_list_that_keeps_failing_to_save_is_tried_save_attempts_times(tmp_path, monkeypatch):
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
@@ -667,6 +718,7 @@ def test_a_list_that_keeps_failing_to_save_is_tried_save_attempts_times(tmp_path
     assert save.call_count == saved_answers.SAVE_ATTEMPTS
 
 
+@pytest.mark.integration
 def test_tidying_up_does_not_delete_from_the_search_again(tmp_path):
     # Each delete from the search commits the index, and each commit is one more chance for Windows to fail.
     first = _response("First?", "I cannot answer.")
@@ -697,6 +749,7 @@ def test_tidying_up_does_not_delete_from_the_search_again(tmp_path):
     assert saved_answers.search(tmp_path, "cannot")["searched"] == 0
 
 
+@pytest.mark.integration
 def test_every_leftover_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
@@ -716,6 +769,7 @@ class _UnopenableIndex:
         raise ValueError("Failed to open file for read: 'IoError { ... being used by another process }'")
 
 
+@pytest.mark.unit
 def test_search_says_the_index_could_not_be_opened_rather_than_that_the_search_was_unreadable(tmp_path):
     # Found in the app: a locked index file came back as a ValueError, which the app shows as a search
     # PaperQA could not read, with advice about AND, OR and NOT.
@@ -724,6 +778,7 @@ def test_search_says_the_index_could_not_be_opened_rather_than_that_the_search_w
             saved_answers.search(tmp_path, "sky")
 
 
+@pytest.mark.integration
 def test_a_delete_that_fails_while_saving_lets_go_of_the_writer_lock(tmp_path, failing_saves, monkeypatch):
     # A writer left holding the lock would make every later save or delete in the folder wait for it.
     monkeypatch.setattr(saved_answers, "LOCK_ATTEMPTS", 1)
@@ -748,6 +803,7 @@ only_windows = pytest.mark.skipif(sys.platform != "win32", reason="only Windows 
 
 
 @only_windows
+@pytest.mark.integration
 def test_an_answer_can_be_deleted_after_a_delete_that_failed_part_way(tmp_path, monkeypatch):
     gone = _response()
     _save(tmp_path, gone)
@@ -765,6 +821,7 @@ def test_an_answer_can_be_deleted_after_a_delete_that_failed_part_way(tmp_path, 
 
 
 @only_windows
+@pytest.mark.integration
 def test_a_delete_that_fails_part_way_is_tried_again_without_the_files_it_left(tmp_path, monkeypatch):
     gone = _response()
     _save(tmp_path, gone)
@@ -786,6 +843,7 @@ def test_a_delete_that_fails_part_way_is_tried_again_without_the_files_it_left(t
     assert saved_answers.search(tmp_path, "sky")["searched"] == 1
 
 
+@pytest.mark.integration
 def test_a_delete_that_fails_after_committing_counts_as_deleted(tmp_path, failing_saves, monkeypatch):
     monkeypatch.setattr(saved_answers, "RETRY_PAUSE_SECONDS", 0)
     response = _response()
@@ -799,6 +857,7 @@ def test_a_delete_that_fails_after_committing_counts_as_deleted(tmp_path, failin
     assert _stored_files(tmp_path) == []
 
 
+@pytest.mark.integration
 def test_out_of_search_tells_a_deleted_answer_from_one_still_kept(tmp_path):
     gone = _response()
     kept = _response("Other?", "Another answer.")
@@ -810,11 +869,13 @@ def test_out_of_search_tells_a_deleted_answer_from_one_still_kept(tmp_path):
     assert asyncio.run(saved_answers.out_of_search(tmp_path, str(kept.session.id))) is False
 
 
+@pytest.mark.unit
 def test_out_of_search_takes_an_answer_as_still_kept_when_the_index_cannot_be_read(tmp_path):
     with mock.patch.object(saved_answers, "open_index", side_effect=OSError("in use")):
         assert asyncio.run(saved_answers.out_of_search(tmp_path, "some-id")) is False
 
 
+@pytest.mark.integration
 def test_a_delete_waits_only_a_little_for_a_writer_lock_another_save_holds(tmp_path, monkeypatch):
     # PaperQA's own delete tries a thousand times, each waiting up to a minute, so it could wait for hours.
     monkeypatch.setattr(saved_answers, "LOCK_ATTEMPTS", 1)
@@ -851,10 +912,12 @@ def test_a_delete_waits_only_a_little_for_a_writer_lock_another_save_holds(tmp_p
         {"app": {"contexts": ["text", {"media": "text"}, {"media": ["text", {"picture": "../secret"}, {"image": "x"}]}]}},
     ],
 )
+@pytest.mark.unit
 def test_picture_names_finds_none_in_anything_without_kept_pictures(stored):
     assert saved_answers.picture_names(stored) == set()
 
 
+@pytest.mark.unit
 def test_picture_names_lists_each_kept_picture_an_answer_shows():
     stored = {"app": {"contexts": [{"media": [{"picture": PICTURE_NAME}]}, {"media": [{"picture": OTHER_PICTURE_NAME}]}]}}
 

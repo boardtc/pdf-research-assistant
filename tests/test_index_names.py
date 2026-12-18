@@ -6,6 +6,8 @@ import pytest
 
 from pdf_research_assistant import index_names
 
+pytestmark = pytest.mark.unit
+
 
 def _index_dir(tmp_path: Path, folder: str = "pqa_index_abc") -> Path:
     """Return an index folder inside an index root that exists, as it does once any index is built."""

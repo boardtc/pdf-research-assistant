@@ -1,4 +1,8 @@
+import pytest
+
 from pdf_research_assistant.costs import format_cost
+
+pytestmark = pytest.mark.unit
 
 
 def test_format_cost_gives_dollars_to_four_places():

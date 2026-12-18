@@ -14,6 +14,8 @@ from paperqa.settings import MultimodalOptions
 from pdf_research_assistant import estimate, rebuild_estimate
 from pdf_research_assistant.rebuild_estimate import PdfReading
 
+pytestmark = pytest.mark.unit
+
 TINY_PDF = Path(__file__).parent / "fixtures" / "tiny-enthusiasm.pdf"
 EMBEDDING = "text-embedding-3-small"
 MODEL = "gpt-4o-mini"

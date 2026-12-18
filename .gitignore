@@ -13,7 +13,9 @@ __pycache__/
 windows-helper-commands.md
 tests/.tmp/
 .coverage
+.coverage.*
 *.coverage
+htmlcov/
 .pytest_cache/
 test-results/
 AGENTS.md

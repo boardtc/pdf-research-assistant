@@ -26,7 +26,7 @@ After that, every `git push` from that clone will run:
 python -m pytest
 ```
 
-If the tests fail, Git blocks the push. The full suite takes about 14 to 15 minutes on a Windows laptop (13 minutes 51 seconds and 14 minutes 50 seconds in two runs of about 1,890 tests on 29 Nov 2026, with other work running on the machine), so expect `git push` to sit at "Running test suite before push..." for that long. pytest prints the time on its last line.
+If the tests fail, Git blocks the push. The full suite takes about 3 minutes on a Windows laptop (2 minutes 23 seconds for 2,538 tests on 18 Dec 2026), so expect `git push` to sit at "Running test suite before push..." for that long. pytest prints the time on its last line.
 
 Important:
 
@@ -61,23 +61,42 @@ CI installs the newest versions the project allows, so it can run a newer PaperQ
 python -m pytest
 ```
 
+## Test types
+
+Every test has exactly one type, declared under `markers` in `pyproject.toml`. `--strict-markers` makes a misspelt type fail the run, and `test_every_test_has_one_type` in `tests/test_pytest_config.py` fails a full run, naming the tests, if any test has no type or two.
+
+| Type | What it is | Tests (18 Dec 2026) | Time on its own |
+| --- | --- | --- | --- |
+| `unit` | One module on made-up input: no index built, no question asked, no process started, no network, files only in a temporary folder | 2,372 | about 50 seconds |
+| `integration` | A real PaperQA index or question, a process the test starts, a local server, or Streamlit's `AppTest` | 166 | about 1 minute 40 seconds |
+
+Run one type:
+
+```powershell
+python -m pytest -m unit
+```
+
+```powershell
+python -m pytest -m integration
+```
+
+When every test in a file has the same type, the file says so once under its imports (`pytestmark = pytest.mark.unit`). Otherwise each test has its own `@pytest.mark.unit` or `@pytest.mark.integration`. To choose, ask whether the test builds a PaperQA index, asks a question through PaperQA, starts a process, starts a server or uses `AppTest`. If it does any of them it is `integration`, and otherwise it is `unit`.
+
+Fixtures used by more than one file go in `tests/conftest.py`, and other shared helpers in `tests/helpers.py`.
+
 ## Integration tests
 
 `tests\test_integration_tiny_pdf.py` indexes a real one-page PDF (`tests\fixtures\tiny-enthusiasm.pdf`) through the rebuild entry point, then runs exhaustive search and a Fast-preset question on it, checks the answer is kept for **Search previous answers**, checks that a PDF in a subfolder takes its citation from the paper list and that pictures are drawn at the app's sharpness, checks that building a second library leaves the first library's index alone, checks that a rebuild after one whose index write failed with "Access is denied" still finishes instead of waiting on the index's writer lock, and loads the real Streamlit page with Streamlit's `AppTest` to check that sidebar changes stick between runs as they do in a browser. It makes no API calls and needs no key: PaperQA's local `sparse` embedding replaces OpenAI embeddings, and the model returns a fixed reply through LiteLLM's `mock_response`.
 
 `tests\test_integration_local_models.py` rebuilds an index and asks a question with every model local and no OpenAI key. A stand-in model server on this computer answers, and the test refuses and writes down every other address the process looks up, so it fails if anything would go to OpenAI. A second test puts one OpenAI model back and checks that the request is seen.
 
-These tests are marked `integration` and run with the rest of the suite, including in the pre-push hook and CI. They take a minute or so, mostly loading PaperQA. For a quicker run, skip them:
-
-```powershell
-python -m pytest -m "not integration"
-```
+These tests are marked `integration` and run with the rest of the suite, including in the pre-push hook and CI. For a quicker run, run only the unit tests (see Test types).
 
 To change the fixture's text, edit and run `tests\fixtures\make_tiny_pdf.py`. It needs `reportlab`, which is not a project dependency.
 
 ## Run one test file
 
-Each module in `src\pdf_research_assistant` has a test file of the same name, `tests\test_<module>.py`. For example:
+Each module in `src\pdf_research_assistant` has a test file of the same name, `tests\test_<module>.py`, and `test_every_module_has_a_test_file_of_the_same_name` checks it. For example:
 
 ```powershell
 python -m pytest tests\test_query_once.py
@@ -109,9 +128,17 @@ python -m pytest tests\test_exhaustive.py --cov=pdf_research_assistant.exhaustiv
 
 ## Run coverage for the whole project
 
+`.coveragerc` holds the settings. It measures branches as well as lines, and it also counts the processes the tests start, such as rebuilds and questions, which plain pytest-cov misses. The run takes about twice as long as a normal one and uses much more memory, so don't run it alongside another test run.
+
 ```powershell
-python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-missing
+python -m pytest --cov --cov-config=.coveragerc --cov-report=term --cov-report=html
 ```
+
+pytest-cov merges in what the processes the tests start recorded, so the report it prints at the end is complete. A `.coverage.*` file can be left behind afterwards. Delete it rather than run `python -m coverage combine`, which replaces the results with that file's alone.
+
+`htmlcov\index.html` shows every file with the lines never run in red. `htmlcov\` and `.coverage*` are kept out of git.
+
+On 18 Dec 2026 every module was at 99% or 100% (99% overall). The few lines not run were the `if __name__ == "__main__":` lines of modules that only run as their own process, and two `except: pass` clean-ups in `saved_answers.py`.
 
 ## Current test strategy
 
@@ -160,7 +187,8 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 | `tests/test_quote_check.py` | Checking that quoted text in an answer is really in the passages read, and unquoting it when it is not |
 | `tests/test_integration_tiny_pdf.py` | The integration tests above |
 | `tests/test_stuck_test_guard.py` | The time limit on each test, fixtures included |
-| `tests/test_pytest_config.py` | The pytest setup itself: a bare `python -m pytest` collects only `tests`, not copies of the project in worktrees, the tests use LiteLLM's own price list, and no `.env`, real key, real folder or pytest argument reaches them |
+| `tests/test_pytest_config.py` | The pytest setup itself: every test has exactly one type, every module has a test file, a bare `python -m pytest` collects only `tests`, not copies of the project in worktrees, the tests use LiteLLM's own price list, and no `.env`, real key, real folder or pytest argument reaches them |
+| `tests/helpers.py` | Helpers shared by several test files, such as writing an index's file list (`files.zip`) |
 
 ### Shared setup in `conftest.py`
 
@@ -171,6 +199,7 @@ python -m pytest --cov=pdf_research_assistant --cov-branch --cov-report=term-mis
 - It sets a fake `OPENAI_API_KEY`, unsets `PAPER_DIR`, `INDEX_DIR` and `MANIFEST_PATH`, and sets `PYTHON_DOTENV_DISABLED` so no `.env` is loaded, in the tests or in processes they start. A test that forgot to fake a model call fails instead of spending money. A test about loading `.env` removes `PYTHON_DOTENV_DISABLED` for itself.
 - It sets `LITELLM_LOCAL_MODEL_COST_MAP=True` before anything imports LiteLLM, so the tests use the price list that comes with LiteLLM instead of downloading it. That keeps the run off the network and makes collecting the tests about 15 seconds quicker. Set it to `False` first to test against the latest list.
 - It gives each test a `sys.argv` with no arguments, so a command's `main()` never reads the options and file names given to pytest. A test that needs arguments sets `sys.argv` for itself.
+- It provides `workspace_tmp_path`, a new empty folder under `tests/.tmp/` for one test, removed afterwards.
 
 ### The app test harness
 

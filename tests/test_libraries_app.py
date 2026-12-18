@@ -4,15 +4,15 @@ Each library's index is a files.zip written by hand in the folder PaperQA would 
 """
 
 import importlib
-import pickle
 import shutil
 import sys
 import uuid
-import zlib
 from pathlib import Path
 from unittest import mock
 
 import pytest
+
+from helpers import write_files_zip
 
 pytestmark = pytest.mark.integration
 
@@ -22,7 +22,7 @@ APP_PATH = PROJECT_ROOT / "src" / "pdf_research_assistant" / "app.py"
 
 def write_index(index_dir: Path, entries: dict) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / "files.zip").write_bytes(zlib.compress(pickle.dumps(entries)))
+    write_files_zip(index_dir, entries)
     # The stored text of each PDF, which the page looks for but does not read.
     (index_dir / "docs").mkdir(exist_ok=True)
     for filehash in entries.values():

@@ -8,6 +8,8 @@ from unittest import mock
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def query_papers_module():

@@ -339,6 +339,22 @@ def test_litellm_picture_model_lets_a_pdfs_pictures_wait_their_turn():
     assert local_llm.PICTURE_TIMEOUT_SECONDS > local_llm.REQUEST_TIMEOUT_SECONDS
 
 
+@pytest.mark.parametrize("config", [OLLAMA_CONFIG, COMPATIBLE_CONFIG])
+@pytest.mark.unit
+def test_litellm_picture_model_caps_the_length_of_a_description(config):
+    def params(make):
+        return make(config)[1]["model_list"][0]["litellm_params"]
+
+    # A small model that starts repeating itself wrote over 11,000 tokens until the timeout (#259); a description
+    # that served took under 500.
+    assert params(local_llm.litellm_picture_model)["max_tokens"] == local_llm.PICTURE_REPLY_TOKENS
+    assert 500 < local_llm.PICTURE_REPLY_TOKENS <= 1024
+    # Room for the cap in the context Ollama is given for a picture.
+    assert local_llm.PICTURE_REPLY_TOKENS <= local_llm.PROMPT_AND_REPLY_TOKENS
+    # Answers are not cut short.
+    assert "max_tokens" not in params(local_llm.litellm_model)
+
+
 @pytest.mark.parametrize("make", [local_llm.litellm_model, local_llm.litellm_embedding, local_llm.litellm_picture_model])
 @pytest.mark.parametrize("config", [OLLAMA_CONFIG, COMPATIBLE_CONFIG])
 @pytest.mark.unit

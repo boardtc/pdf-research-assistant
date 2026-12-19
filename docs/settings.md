@@ -358,6 +358,8 @@ This model is only used when [Images and tables](#images-and-tables) is **On wit
 
 Changing it does not start a new index. PDFs already indexed keep the descriptions they have, and PDFs indexed from then on get theirs from the new model.
 
+A description is cut off at 1,024 tokens, about 750 words (`max_tokens`, set in `local_llm.PICTURE_REPLY_TOKENS`). PaperQA sets no limit of its own, and a small model can start repeating itself and keep writing: without the limit, one picture took up the server for an hour until the request timed out. A good description is far shorter. PaperQA sends all of a PDF's pictures at once, and a server without a graphics card describes them one at a time, so each request is given an hour (`local_llm.PICTURE_TIMEOUT_SECONDS`), waiting included.
+
 Pictures also go to the model that answers questions, so with images and tables on, the model under [Local LLM setup](#local-llm-setup) must read images as well.
 
 ## Speed of local models

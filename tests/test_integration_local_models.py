@@ -185,7 +185,7 @@ def run_rebuild(rebuild) -> str:
 
 
 def test_a_rebuild_and_a_question_with_local_models_send_nothing_to_openai(local_app, monkeypatch):
-    from pdf_research_assistant import openai_use, query_once
+    from pdf_research_assistant import local_llm, openai_use, query_once
 
     settings = local_app.rebuild.settings
     assert openai_use.describe(settings) == "**Sent to OpenAI:** nothing, with the settings in use."
@@ -204,6 +204,7 @@ def test_a_rebuild_and_a_question_with_local_models_send_nothing_to_openai(local
     assert any("genuine enthusiasm" in " ".join(body["input"]) for body in embedded)
     assert all(body["options"]["num_ctx"] >= 4096 for body in embedded + pictures)
     assert all(body["images"] and body["think"] is False for body in pictures)
+    assert all(body["options"]["num_predict"] == local_llm.PICTURE_REPLY_TOKENS for body in pictures)
 
     monkeypatch.setattr(query_once, "build_settings", importlib.import_module(
         "pdf_research_assistant.bootstrap").build_settings)
@@ -229,3 +230,23 @@ def test_a_request_to_openai_would_have_been_seen(local_app):
             asyncio.run(model.embed_documents(["text"]))
 
     assert "api.openai.com" in local_app.looked_up
+
+
+def test_a_picture_sent_to_an_openai_compatible_server_has_its_reply_capped():
+    from aviary.core import Message
+    from paperqa import Settings
+
+    from pdf_research_assistant import local_llm
+
+    server = ModelServer()
+    try:
+        name, config = local_llm.litellm_picture_model(
+            local_llm.clean_config("openai_compatible", f"{server.address}/v1", "pictures")
+        )
+        model = Settings(parsing={"enrichment_llm": name, "enrichment_llm_config": config}).get_enrichment_llm()
+
+        asyncio.run(model.call_single(messages=[Message(content="Describe the picture.")]))
+    finally:
+        server.close()
+
+    assert [body["max_tokens"] for body in server.sent_to("/v1/chat/completions")] == [local_llm.PICTURE_REPLY_TOKENS]

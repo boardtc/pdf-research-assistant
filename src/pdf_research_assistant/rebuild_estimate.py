@@ -66,17 +66,23 @@ CITATION_OUTPUT_TOKENS = 60
 STRUCTURED_CITATION_INPUT_TOKENS = 150
 # PaperQA asks for "a detailed description" of each picture. A guess until it is measured.
 ENRICHMENT_OUTPUT_TOKENS = 250
-# Timed on one rebuild of 3 short PDFs from the app (27 Nov 2026, text only, a citation call each): the rebuild
-# process took 59 seconds from starting to its first write to the index, loading PaperQA and LiteLLM (2 of them
-# were this estimate), 23 seconds for the 3 PDFs, and 22 more to save and close the index.
-START_AND_FINISH_SECONDS = 80
-# Besides the citation call and the time the app takes to read a PDF's text, each PDF takes this long: PaperQA's
-# own reading of it, its call to the embedding model, and saving it to the index. Fitted to a full rebuild of a
-# library of 120 PDFs (27 Nov 2026, 3,163 pages, one citation call each, 11 index writes retried): 948 seconds from
-# start to end, less the 80 seconds above, 163 seconds of reading (timed separately with PaperQA's own reader) and
-# 120 citation calls, over 120 PDFs. An earlier fit of 22 seconds, to a run that stopped at 23 PDFs, came out 3.4
-# times too long, as that run was slowed by the index write failures of #157. A busy computer takes longer.
-PDF_SECONDS = 4.5
+# Timed on a rebuild of 30 PDFs on a synced drive (19 Dec 2026, #260, text only, a citation call each, on a quiet
+# computer just restarted), from the time each PDF's entry was saved in the index: 26 seconds from starting the
+# rebuild process to its first PDF, loading PaperQA and LiteLLM and making this estimate, and 2 to save and close
+# the index. Rounded up. The 80 seconds used before (27 Nov 2026) included LiteLLM fetching its price list.
+START_AND_FINISH_SECONDS = 30
+# Besides opening it and the citation call, each PDF takes PDF_SECONDS, and PAGE_SECONDS for each of its pages:
+# PaperQA reading it, its calls to the embedding model, and saving it to the index. Fitted to the same rebuild: the
+# 29 gaps between one PDF's entry and the next took 3.1 seconds on average (1.4 to 6.2), and a straight line through
+# them gives 2.48 seconds a PDF and 0.031 a page; less 1.38 for the citation call and 0.05 for opening the PDF
+# (as this estimate's sample timed it), that leaves about 1 second a PDF. The line fits loosely (correlation 0.5),
+# so the pages are a rough share. Pages are not timed from the estimate's own sample: reading one page took the
+# estimate 0.02 to 0.75 seconds (about 0.15 a page on average, on a library of 117 PDFs), 3 to 6 times PaperQA's
+# rate reading whole PDFs, and changed from one estimate to the next. The 4.5 seconds a PDF fitted before (27 Nov
+# 2026) included LiteLLM fetching its price list once for every PDF, which on some networks took 20 seconds and made
+# a rebuild 3 times longer than estimated (#260). A busy computer takes longer.
+PDF_SECONDS = 1.0
+PAGE_SECONDS = 0.03
 
 # The file in INDEX_DIR, beside rebuild.log, that keeps each PDF's page count for the next estimate.
 PAGE_COUNTS_NAME = "page_counts.json"
@@ -106,7 +112,6 @@ class PdfReading:
     open_seconds: float
     # Worked out for the whole PDF from the pages read; None until some of its text has been read.
     characters: int | None = None
-    seconds_per_page: float | None = None
     tokens: int | None = None
     # The page count was kept from an earlier estimate and the PDF was not opened, so its open time is not known.
     kept: bool = False
@@ -215,7 +220,7 @@ def read_text(
     clock: Callable[[], float] = time.perf_counter,
     count_tokens: Callable[[str], int] = estimate_tokens,
 ) -> PdfReading:
-    """Work out a PDF's text length and tokens, and how long its pages take to read, from some of its pages."""
+    """Work out a PDF's text length and tokens from some of its pages."""
     chosen = pages_to_read(reading.pages)
     start = clock()
     # pypdf lists a PDF's pages the first time one is read, once for the whole PDF, which takes about a second for
@@ -237,7 +242,6 @@ def read_text(
         reading,
         open_seconds=reading.open_seconds + listed - start,
         characters=round(characters / len(chosen) * reading.pages),
-        seconds_per_page=(clock() - listed) / len(chosen),
         tokens=round(tokens / len(chosen) * reading.pages),
     )
 
@@ -571,14 +575,11 @@ def estimate_rebuild(
 
     scale = pdfs / len(readings)
     pages = sum(reading.pages for reading in readings) * scale
-    # The PDFs whose pages were counted but whose text was not read are taken to hold as much text per page,
-    # and to read as fast, as those that were read.
+    # The PDFs whose pages were counted but whose text was not read are taken to hold as much text per page as
+    # those that were read.
     text_read = [reading for reading in readings if reading.text_read]
     pages_read = sum(reading.pages for reading in text_read)
     characters_per_page = sum(reading.characters for reading in text_read) / pages_read if pages_read else 0
-    seconds_per_page = (
-        sum(reading.seconds_per_page * reading.pages for reading in text_read) / pages_read if pages_read else 0
-    )
     pdf_characters = [
         reading.characters if reading.text_read else round(reading.pages * characters_per_page)
         for reading in readings
@@ -613,11 +614,8 @@ def estimate_rebuild(
     measured = [reading.open_seconds for reading in readings if not reading.kept]
     kept_open_seconds = sum(measured) / len(measured) if measured else 0.0
     seconds = (
-        sum(
-            (kept_open_seconds if reading.kept else reading.open_seconds) + reading.pages * seconds_per_page
-            for reading in readings
-        )
-        * scale
+        sum(kept_open_seconds if reading.kept else reading.open_seconds for reading in readings) * scale
+        + pages * PAGE_SECONDS
         + pdfs * PDF_SECONDS
         + citation_pdfs * empty["citation_calls"] * estimate.call_seconds(CITATION_OUTPUT_TOKENS)
     )

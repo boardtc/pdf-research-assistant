@@ -11,6 +11,11 @@ import sys
 import zlib
 from pathlib import Path
 
+from pdf_research_assistant import rebuild_client
+
+# Before LiteLLM is imported, as importing it fetches the price list too (#260).
+rebuild_client.use_local_price_list()
+
 import litellm
 from lmi.cost_tracker import GLOBAL_COST_TRACKER, enable_cost_tracking
 from paperqa.agents.search import get_directory_index

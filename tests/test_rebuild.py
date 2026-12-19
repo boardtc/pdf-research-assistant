@@ -2,7 +2,9 @@ import asyncio
 import contextlib
 import importlib
 import json
+import os
 import pickle
+import subprocess
 import sys
 import time
 import zlib
@@ -2229,3 +2231,47 @@ def test_main_rebuilds_when_only_some_listed_pdfs_are_missing(rebuild_with_libra
 
     assert exit_code == 0
     fake.asyncio_run.assert_called_once()
+
+
+# Run in a fresh process: imports the rebuild, then makes the embedding model PaperQA makes for each PDF, and counts
+# what LiteLLM fetched from the internet, which it never gets here as the fetch is faked.
+PRICE_LIST_PROBE = """
+import json
+import httpx
+
+fetches = []
+def no_fetch(url, *args, **kwargs):
+    fetches.append(str(url))
+    raise httpx.ConnectError("no network in the tests")
+httpx.get = no_fetch
+
+import os
+import pdf_research_assistant.rebuild
+from lmi.embeddings import LiteLLMEmbeddingModel
+
+model = LiteLLMEmbeddingModel(name="text-embedding-3-small")
+print(json.dumps({"fetched": fetches, "env": os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP"), "ndim": model.ndim}))
+"""
+
+
+@pytest.mark.integration
+def test_the_rebuild_never_fetches_litellms_price_list_for_each_pdf(tmp_path):
+    """lmi looks up the embedding model's size in LiteLLM's price list each time PaperQA makes the model, which is
+    once per PDF, and LiteLLM fetches the list from the internet each time unless told to use its own copy. On a
+    network where the fetch first waits on IPv6 addresses that never answer, that cost about 20 seconds a PDF (#260).
+    Importing LiteLLM fetched it too, once."""
+    env = {key: value for key, value in os.environ.items() if key != "LITELLM_LOCAL_MODEL_COST_MAP"}
+    env |= {
+        "PAPER_DIR": str(tmp_path),
+        "INDEX_DIR": str(tmp_path / "index"),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+    }
+
+    completed = subprocess.run(
+        [sys.executable, "-c", PRICE_LIST_PROBE], env=env, capture_output=True, text=True, timeout=300
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert result == {"fetched": [], "env": "True", "ndim": 1536}

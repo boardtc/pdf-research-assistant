@@ -87,6 +87,7 @@ By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the reposit
 | `PDF_RESEARCH_LIBRARIES_FILE` | Where `libraries.json` is kept; the tests point it elsewhere | `<repo-root>/libraries.json` |
 | `PDF_RESEARCH_LIBRARY` | The library the query and exhaustive processes use instead of the one in `libraries.json`; `pdf-research --library` sets it for the processes it starts | unset |
 | `PDF_RESEARCH_ASSISTANT_SYNC_DIR` | Optional destination folder for post-push copies of `.env`, `manifest.csv`, and your private `windows-helper-commands.md` notes | unset |
+| `LITELLM_LOCAL_MODEL_COST_MAP` | LiteLLM's own: `True` uses the price list that comes with LiteLLM instead of fetching the latest from GitHub. The rebuild process sets it to `True` unless it is already set, as the fetch was made once for every PDF indexed (#260); set it to `False` to rebuild with the latest prices | unset, `True` in a rebuild |
 
 See `.env.example` for the expected keys. Leave `INDEX_DIR` and `MANIFEST_PATH` unset to use the repo-root defaults.
 

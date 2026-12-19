@@ -34,15 +34,9 @@ def _settings(
     return settings
 
 
-def _reading(pages=10, characters=30000, seconds=0.5, open_seconds=0.0, tokens=None) -> PdfReading:
-    """A PDF whose text was read: seconds is how long all its pages take."""
-    return PdfReading(
-        pages=pages,
-        open_seconds=open_seconds,
-        characters=characters,
-        seconds_per_page=seconds / pages if pages else 0,
-        tokens=tokens,
-    )
+def _reading(pages=10, characters=30000, open_seconds=0.0, tokens=None) -> PdfReading:
+    """A PDF whose text was read."""
+    return PdfReading(pages=pages, open_seconds=open_seconds, characters=characters, tokens=tokens)
 
 
 def _estimate(**changes) -> rebuild_estimate.RebuildEstimate:
@@ -157,7 +151,6 @@ def test_read_text_reads_a_real_pdfs_text():
 
     # The fixture's five lines, as pypdf reads them.
     assert 150 < reading.characters < 200
-    assert reading.seconds_per_page > 0
     assert reading.text_read is True
 
 
@@ -176,7 +169,6 @@ def test_read_text_counts_listing_the_pages_as_opening_the_pdf_not_reading_its_p
     )
 
     assert reading.open_seconds == pytest.approx(5.1)
-    assert reading.seconds_per_page == pytest.approx(1)
 
 
 def test_read_text_reads_nothing_from_a_pdf_whose_pages_cannot_be_listed():
@@ -756,7 +748,7 @@ def test_read_sample_takes_kept_counts_without_opening_the_pdfs(tmp_path):
 
 
 def test_read_sample_spends_its_counting_time_on_pdfs_without_a_kept_count(tmp_path):
-    # Each look at the clock takes a second; counting has 60% of the 20 seconds. Kept counts take no time, so the
+    # Each look at the clock takes a second; counting has 60% of the 17 seconds. Kept counts take no time, so the
     # time goes on the three PDFs without one, then on reading text.
     paths = [_pdf(tmp_path, f"{n}.pdf") for n in range(6)]
     counts = rebuild_estimate.PageCounts(None, tmp_path)
@@ -765,7 +757,7 @@ def test_read_sample_spends_its_counting_time_on_pdfs_without_a_kept_count(tmp_p
     opened, readings = [], []
 
     rebuild_estimate.read_sample(
-        paths, readings, seconds=20, clock=_ticks(*range(100)), open_pdf=_opening(opened), order=list, counts=counts
+        paths, readings, seconds=17, clock=_ticks(*range(100)), open_pdf=_opening(opened), order=list, counts=counts
     )
 
     assert [reading.pages for reading in readings] == [30, 30, 30, 2, 2, 2]
@@ -1254,11 +1246,11 @@ def test_pdfs_only_counted_are_taken_to_hold_as_much_text_per_page_as_those_read
     counted = PdfReading(pages=40, open_seconds=0.25)
 
     result = rebuild_estimate.estimate_rebuild(
-        _settings(), [_reading(pages=10, characters=20000, seconds=1), counted], pdfs=2, citation_pdfs=0
+        _settings(), [_reading(pages=10, characters=20000), counted], pdfs=2, citation_pdfs=0
     )
     both_read = rebuild_estimate.estimate_rebuild(
         _settings(),
-        [_reading(pages=10, characters=20000, seconds=1), _reading(pages=40, characters=80000, seconds=4, open_seconds=0.25)],
+        [_reading(pages=10, characters=20000), _reading(pages=40, characters=80000, open_seconds=0.25)],
         pdfs=2,
         citation_pdfs=0,
     )
@@ -1279,27 +1271,39 @@ def test_without_any_text_read_the_counted_pages_send_nothing_to_embed():
 
 def test_the_time_counts_opening_each_pdf_and_reading_its_pages():
     result = rebuild_estimate.estimate_rebuild(
-        _settings(), [_reading(seconds=2, open_seconds=0.5)], pdfs=1, citation_pdfs=0
+        _settings(), [_reading(pages=20, open_seconds=0.5)], pdfs=1, citation_pdfs=0
     )
 
-    assert result.seconds == pytest.approx(2.5 + rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS)
+    assert result.seconds == pytest.approx(
+        0.5
+        + 20 * rebuild_estimate.PAGE_SECONDS
+        + rebuild_estimate.PDF_SECONDS
+        + rebuild_estimate.START_AND_FINISH_SECONDS
+    )
 
 
 def test_the_time_counts_reading_each_pdf_and_one_embedding_call():
-    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading(seconds=2)], pdfs=1, citation_pdfs=0)
+    result = rebuild_estimate.estimate_rebuild(_settings(), [_reading(pages=10)], pdfs=1, citation_pdfs=0)
 
-    assert result.seconds == pytest.approx(2 + rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS)
+    assert result.seconds == pytest.approx(
+        10 * rebuild_estimate.PAGE_SECONDS + rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS
+    )
 
 
 def test_pdfs_with_a_kept_count_take_as_long_to_open_as_those_opened():
     kept = PdfReading(pages=10, open_seconds=0.0, kept=True)
-    opened = [_reading(seconds=0, open_seconds=1.0), _reading(seconds=0, open_seconds=3.0)]
+    opened = [_reading(open_seconds=1.0), _reading(open_seconds=3.0)]
 
     result = rebuild_estimate.estimate_rebuild(_settings(), [*opened, kept], pdfs=3, citation_pdfs=0)
 
     assert result.kept == 1
     assert result.seconds == pytest.approx(
-        1 + 3 + 2 + 3 * rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS
+        1
+        + 3
+        + 2
+        + 30 * rebuild_estimate.PAGE_SECONDS
+        + 3 * rebuild_estimate.PDF_SECONDS
+        + rebuild_estimate.START_AND_FINISH_SECONDS
     )
 
 
@@ -1309,19 +1313,19 @@ def test_pdfs_with_a_kept_count_add_no_opening_time_when_none_was_opened():
     result = rebuild_estimate.estimate_rebuild(_settings(), [kept], pdfs=1, citation_pdfs=0)
 
     assert result.pages == 10
-    assert result.seconds == pytest.approx(rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS)
-
-
-def test_a_full_library_takes_about_as_long_as_the_measured_full_rebuild():
-    # 27 Nov 2026: 120 PDFs (3,163 pages, which PaperQA read in 163 seconds), one citation call each, took 948
-    # seconds from start to end.
-    readings = [_reading(pages=3163 / 120, characters=60000, seconds=163 / 120)]
-
-    result = rebuild_estimate.estimate_rebuild(
-        _settings(doc_details=False), readings, pdfs=120, citation_pdfs=120
+    assert result.seconds == pytest.approx(
+        10 * rebuild_estimate.PAGE_SECONDS + rebuild_estimate.PDF_SECONDS + rebuild_estimate.START_AND_FINISH_SECONDS
     )
 
-    assert result.seconds == pytest.approx(948, rel=0.1)
+
+def test_a_library_takes_about_as_long_as_the_measured_rebuild():
+    # 19 Dec 2026 (#260): 30 PDFs on a synced drive (606 pages), one citation call each, took 121 seconds from
+    # start to end, the estimate included. The estimate's sample opened them in 0.05 seconds each.
+    readings = [_reading(pages=606 / 30, characters=60000, open_seconds=0.05)]
+
+    result = rebuild_estimate.estimate_rebuild(_settings(doc_details=False), readings, pdfs=30, citation_pdfs=30)
+
+    assert result.seconds == pytest.approx(121, rel=0.1)
 
 
 def test_pdfs_indexed_side_by_side_take_less_time():

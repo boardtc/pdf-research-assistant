@@ -28,6 +28,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+# Before PaperQA, which imports LiteLLM, as this runs by path: the package has LiteLLM use its own copy of its price
+# list, which it otherwise fetches on import (#263).
+import pdf_research_assistant  # noqa: F401
+
 from paperqa import Docs, Settings
 from paperqa.core import llm_parse_json, map_fxn_summary
 from paperqa.types import ParsedMedia

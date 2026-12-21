@@ -55,8 +55,6 @@ COMPARISON_HEADING = "Estimate against the usage reported in each response, for 
 NO_ESTIMATE_HEADING = "Usage reported in each response (no estimate to compare it with):"
 BILLED_NOTE = "Billed: not known: OpenAI's responses don't include it"
 NOTHING_BILLED_NOTE = "Billed: nothing, as only local models were used"
-# Tells LiteLLM to use the copy of its price list that comes with it instead of fetching the latest from GitHub.
-LOCAL_PRICE_LIST_ENV = "LITELLM_LOCAL_MODEL_COST_MAP"
 PRICE_LIST_NOTE = (
     "Each reported cost is worked out from LiteLLM's price list, applied to the tokens the responses reported."
 )
@@ -70,18 +68,6 @@ MISSING_LISTED_FIX = (
 
 _state: dict = {"run": None, "result": None}
 _start_lock = threading.Lock()
-
-
-def use_local_price_list(environ=os.environ) -> None:
-    """Have LiteLLM use the copy of its price list that comes with it, unless the environment already says.
-
-    lmi looks up the embedding model's size in LiteLLM's price list each time PaperQA makes the model, once for
-    each PDF a rebuild indexes, and LiteLLM fetches the whole list from GitHub each time. Timed with every model
-    call faked (18 Dec 2026): 20.3 seconds a PDF on a network where each fetch first waits 5 seconds on each of 4
-    IPv6 addresses that never answer, and 0.3 seconds with this set. That was nearly all of the 22 to 24 seconds
-    between PDFs in the full rebuilds of 3 and 16 Dec 2026 (#260). The copy is updated with each LiteLLM release.
-    """
-    environ.setdefault(LOCAL_PRICE_LIST_ENV, "True")
 
 
 def count_pdfs(paper_dir: Path, recurse: bool = True) -> int:

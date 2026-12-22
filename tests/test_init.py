@@ -1,6 +1,7 @@
 """The package's own start-up: what every process the app starts sets before LiteLLM is imported."""
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -135,3 +136,81 @@ def test_a_process_the_app_starts_keeps_a_price_list_choice_already_made(tmp_pat
     assert result["env"] == "False"
     assert result["fetched"]
     assert result["ndim"] == 1536
+
+
+CALLBACK_LIMIT_WARNING = "Cannot add callback - would exceed MAX_CALLBACKS limit of 100. Current callbacks: 100"
+
+
+def litellm_record(message: str, *args) -> logging.LogRecord:
+    return logging.LogRecord("LiteLLM", logging.WARNING, __file__, 1, message, args, None)
+
+
+@pytest.mark.unit
+def test_not_the_callback_limit_warning_leaves_out_that_warning():
+    assert pdf_research_assistant.not_the_callback_limit_warning(litellm_record(CALLBACK_LIMIT_WARNING)) is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("message", "args"),
+    [("Rate limit reached for %s", ("gpt-4o-mini",)), ("Cannot add callback - it is not callable", ())],
+)
+def test_not_the_callback_limit_warning_keeps_every_other_message(message, args):
+    assert pdf_research_assistant.not_the_callback_limit_warning(litellm_record(message, *args)) is True
+
+
+@pytest.mark.unit
+def test_hide_callback_limit_warning_puts_the_filter_on_the_logger_once():
+    logger = logging.Logger("stand-in for LiteLLM's")
+
+    pdf_research_assistant.hide_callback_limit_warning(logger)
+    pdf_research_assistant.hide_callback_limit_warning(logger)
+
+    assert logger.filters == [pdf_research_assistant.not_the_callback_limit_warning]
+
+
+# Run in a fresh process, with LiteLLM's limit set to 3: makes 6 clients as PaperQA does, one for each PDF, with the
+# package's filter and then without it, so a LiteLLM release that words the warning differently fails the test.
+CALLBACK_LIMIT_PROBE = """
+import logging
+import pdf_research_assistant
+import litellm
+
+def make_clients():
+    for _ in range(6):
+        litellm.Router(model_list=[{"model_name": "m", "litellm_params": {"model": "openai/m", "api_key": "none"}}])
+
+make_clients()
+logging.getLogger("LiteLLM").warning("another warning")
+print("callbacks", len(litellm._async_success_callback))
+import sys
+print("FILTER REMOVED", file=sys.stderr, flush=True)
+logging.getLogger("LiteLLM").removeFilter(pdf_research_assistant.not_the_callback_limit_warning)
+make_clients()
+"""
+
+
+@pytest.mark.integration
+def test_litellms_callback_limit_warning_is_not_printed(tmp_path):
+    """A rebuild of 117 PDFs printed it 68 times, though nothing had gone wrong (#265)."""
+    completed = subprocess.run(
+        [sys.executable, "-c", CALLBACK_LIMIT_PROBE],
+        env={
+            **os.environ,
+            "LITELLM_MAX_CALLBACKS": "3",
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONPATH": str(PROJECT_ROOT / "src"),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    with_filter, without_filter = completed.stderr.split("FILTER REMOVED")
+    assert "Cannot add callback" not in with_filter
+    assert "another warning" in with_filter
+    assert "would exceed MAX_CALLBACKS limit of 3" in without_filter
+    # The limit itself still holds: LiteLLM runs every callback it lists after each call.
+    assert completed.stdout.strip() == "callbacks 3"

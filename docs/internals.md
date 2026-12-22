@@ -89,6 +89,8 @@ By default, `INDEX_DIR` and `MANIFEST_PATH` are resolved relative to the reposit
 | `PDF_RESEARCH_ASSISTANT_SYNC_DIR` | Optional destination folder for post-push copies of `.env`, `manifest.csv`, and your private `windows-helper-commands.md` notes | unset |
 | `LITELLM_LOCAL_MODEL_COST_MAP` | LiteLLM's own: `True` uses the price list that comes with LiteLLM instead of fetching the latest from GitHub, so costs are worked out from the prices of the installed LiteLLM, which each release updates. The package sets it to `True` unless it is already set, before LiteLLM is imported, in every process the app starts: the Streamlit page, `pdf-research`, and the query, exhaustive search and rebuild processes. The fetch was made when LiteLLM was imported, once for every PDF indexed (#260) and once for each question (#263), and took about 20 seconds each time on a network whose IPv6 connections never answer. Set it to `False` to use the latest prices, with that delay | unset, `True` in the app's processes |
 
+The package also keeps one LiteLLM warning out of the output, `Cannot add callback - would exceed MAX_CALLBACKS limit`. PaperQA makes new model clients for each PDF, and each adds its callbacks to lists that LiteLLM stops adding to at 100, so a rebuild of a large library printed it dozens of times though nothing had gone wrong (#265). The limit itself is unchanged, and LiteLLM's own `LITELLM_MAX_CALLBACKS` still sets it.
+
 See `.env.example` for the expected keys. Leave `INDEX_DIR` and `MANIFEST_PATH` unset to use the repo-root defaults.
 
 If `PDF_RESEARCH_ASSISTANT_SYNC_DIR` is set, the tracked `post-push` hook copies `.env` and `manifest.csv` when present. It also copies `windows-helper-commands.md` if you created a private local version for your own use.

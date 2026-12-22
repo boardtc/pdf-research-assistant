@@ -4,6 +4,7 @@ Every process the app starts imports this before LiteLLM: the Streamlit page, th
 query, exhaustive search and rebuild processes. Scripts run by path import it first for that reason.
 """
 
+import logging
 import os
 
 # LiteLLM loads a .env of its own accord when it is imported, sometimes searching up from the current folder, which
@@ -29,3 +30,25 @@ def use_local_price_list(environ=os.environ) -> None:
 
 
 use_local_price_list()
+
+CALLBACK_LIMIT_WARNING = "Cannot add callback - would exceed MAX_CALLBACKS limit"
+
+
+def not_the_callback_limit_warning(record: logging.LogRecord) -> bool:
+    """A logging filter that leaves out LiteLLM's warning that its list of callbacks is full, and nothing else."""
+    return not record.getMessage().startswith(CALLBACK_LIMIT_WARNING)
+
+
+def hide_callback_limit_warning(logger: logging.Logger = logging.getLogger("LiteLLM")) -> None:
+    """Keep LiteLLM's warning that its list of callbacks is full out of the output.
+
+    PaperQA makes new model clients for each PDF, and each adds its callbacks to lists LiteLLM keeps for the whole
+    process and stops adding to at 100, so a rebuild of 117 PDFs printed the warning 68 times (#265). Nothing is lost:
+    the callbacks only count the client's own calls and pause it after failures, and the costs are not worked out from
+    them. The limit is not raised instead, as LiteLLM runs every callback on the lists after each call: with 1000
+    clients on them a call took 47 ms of processor time, against 5 at the limit.
+    """
+    logger.addFilter(not_the_callback_limit_warning)
+
+
+hide_callback_limit_warning()

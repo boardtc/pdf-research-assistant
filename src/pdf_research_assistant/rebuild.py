@@ -11,10 +11,9 @@ import sys
 import zlib
 from pathlib import Path
 
-from pdf_research_assistant import rebuild_client
-
-# Before LiteLLM is imported, as importing it fetches the price list too (#260).
-rebuild_client.use_local_price_list()
+# Before LiteLLM: the package has it use its own copy of its price list, which it otherwise fetches on import and
+# for every PDF (#260, #263).
+import pdf_research_assistant  # noqa: F401
 
 import litellm
 from lmi.cost_tracker import GLOBAL_COST_TRACKER, enable_cost_tracking

@@ -17,6 +17,10 @@ import sys
 
 os.environ.setdefault("PQA_INDEX_DONT_CACHE_INDEXES", "true")
 
+# Before LiteLLM, as this runs by path: the package has it use its own copy of its price list, which it otherwise
+# fetches on import and for each question (#263).
+import pdf_research_assistant  # noqa: F401
+
 import litellm
 from lmi.cost_tracker import GLOBAL_COST_TRACKER, enable_cost_tracking
 from paperqa import Docs

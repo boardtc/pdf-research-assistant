@@ -755,19 +755,3 @@ def test_describe_pdfs_gone_counts_the_pdfs_and_says_how_to_remove_them():
     assert message.startswith("2 PDFs disappeared from the PDF folder as the")
     assert "before removing anything from the index" in message
     assert "rebuild again" in message
-
-
-def test_use_local_price_list_has_litellm_use_its_own_copy_of_its_price_list_when_nothing_says_otherwise():
-    environ = {}
-
-    rebuild_client.use_local_price_list(environ)
-
-    assert environ == {rebuild_client.LOCAL_PRICE_LIST_ENV: "True"}
-
-
-def test_use_local_price_list_keeps_a_choice_already_made():
-    environ = {rebuild_client.LOCAL_PRICE_LIST_ENV: "False"}
-
-    rebuild_client.use_local_price_list(environ)
-
-    assert environ == {rebuild_client.LOCAL_PRICE_LIST_ENV: "False"}

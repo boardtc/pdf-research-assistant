@@ -143,7 +143,7 @@ For the opposite, background to explain terms, pick **Exploratory** grounding or
 ### Run answers on your own computer
 
 - [Local LLM setup](docs/settings.md#local-llm-setup): point it at Ollama or another local server, **Check connection**, then **Use this local model**. Finding passages still uses OpenAI, so you still need the key.
-- [Quality preset](docs/settings.md#quality-preset): **Fast**, because small models often lose their way when they plan their own searches.
+- [Quality preset](docs/settings.md#small-or-slow-local-models): **Balanced** with 5 passages to start, or **Fast** if the model loses its way when it plans its own searches.
 - [Speed limits](docs/settings.md#speed-limits): **Low limits**, so a slow computer gets fewer requests at once.
 
 ### Run everything on your own computer

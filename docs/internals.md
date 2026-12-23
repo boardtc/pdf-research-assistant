@@ -37,6 +37,7 @@ The modules in `src/pdf_research_assistant/`:
 
 | Module | What it does |
 | --- | --- |
+| `__init__.py` | Sets `LITELLM_LOCAL_MODEL_COST_MAP` and `LITELLM_MODE` before LiteLLM is imported, and hides LiteLLM's callback-limit warning (see [Environment variables](#environment-variables)) |
 | `app.py` | The Streamlit page |
 | `cli.py` | The `pdf-research` command line |
 | `rebuild.py` | The `pdf-research-rebuild` command, also run by the app's rebuild button |

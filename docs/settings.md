@@ -298,7 +298,7 @@ Pointing `MANIFEST_PATH` at a narrower manifest has the same effect: see [Which 
 
 By default, answers are written by OpenAI's `gpt-4o-mini`. To use a model running on your own computer instead:
 
-1. Install and start [Ollama](https://ollama.com), or another local server that speaks the OpenAI API, such as LM Studio or llama.cpp.
+1. Install and start [Ollama](https://ollama.com), or another local server that speaks the OpenAI API, such as LM Studio, llama.cpp or OpenVINO Model Server (which can run models on a laptop's NPU). For a server other than Ollama, the address includes the server's API path, for example `http://localhost:1234/v1`; some servers use `/v3`.
 2. Download a model that supports tool calling, for example `ollama pull llama3.2`.
 3. In the app's sidebar, open **Local LLM setup**, choose the server type, and enter the server address and model name.
 4. Tick **Turn off thinking** if the model [thinks before it replies](#small-or-slow-local-models).
@@ -316,7 +316,7 @@ Each request to a local model may take up to 10 minutes (OpenAI's are cut off af
 > **Note**
 > This changes only the model that reads passages and citations, plans searches and writes answers, so switching does not rebuild your index. Finding passages still uses OpenAI, and `OPENAI_API_KEY` is still needed, until you set up a [local embedding model](#local-embedding-model) too.
 
-**Context length.** A model reads only as much text at once as its context length allows, and Ollama's default is too short for PaperQA's passages: it cuts the text without saying so. So the app asks Ollama for enough context (`num_ctx`) for your [chunk size](#chunk-size) and pictures, at least 8,192 tokens for answers. Other servers set it when they start, so set it there to at least that, and more for larger chunks.
+**Context length.** A model reads only as much text at once as its context length allows, and Ollama's default is too short for PaperQA's passages: it cuts the text without saying so. So the app asks Ollama for enough context (`num_ctx`) for your [chunk size](#chunk-size) and pictures, at least 8,192 tokens for answers. Other servers set it when they start, so set it there to at least that, and more for larger chunks. A [local picture model](#local-picture-model) needs about 16,000, because each picture is sent with up to 18,000 characters of page text, and a [local embedding model](#local-embedding-model) about a third of the chunk size in tokens.
 
 ### Small or slow local models
 
@@ -327,6 +327,8 @@ Each request to a local model may take up to 10 minutes (OpenAI's are cut off af
 **Models that think before answering.** Some models think before every reply. PaperQA asks for a separate reply for each passage, so this can make each passage many times slower. Tick **Turn off thinking** in the panel to ask for replies without it: the app sends Ollama `think: false`, and other servers `enable_thinking: false` for the model's chat template. Leave it off for models that don't think. Some models or servers ignore the request; then turn thinking off on the server. For example, if the model's folder has a `chat_template.jinja` file with an `enable_thinking` default, change that default to false and restart the server. Downloading the model again undoes the change.
 
 **The 500-second limit.** PaperQA stops searching after 500 seconds (`agent.timeout`) and then answers from what it has, so a slow model may give a weaker answer. Writing that answer takes extra time, so the whole question can take longer than 500 seconds.
+
+**Citations.** A PDF with no citation in the [paper list](#paper-list) has its citation read by the answer model while indexing, one call for each PDF. A small local model is slow at this and can get the citation wrong, so give citations in the paper list where you can. It also keeps the rebuild's [time estimate](#the-rebuild-estimate).
 
 **Text-only models.** Keep [Images and tables](#images-and-tables) off if the model only reads text, because pictures are sent to it with their passages.
 
@@ -344,6 +346,8 @@ Open **Local embedding model** in the sidebar to index your PDFs and find passag
 4. Click **Use this embedding model**. It is only saved if the check passes.
 5. Click **Rebuild the index**. Numbers from two models can't be compared, so every PDF has to be indexed once with the new model.
 
+Passages go to a local embedding model 4 at a time (`local_llm.EMBEDDING_BATCH_SIZE`; PaperQA sends 16), so a slow computer isn't given more than it can finish, and each request may take up to 10 minutes, retried up to 3 times.
+
 PaperQA keeps a separate index for each embedding model, so the index you had stays as it was. **Use OpenAI as the embedding model** goes back to it without a rebuild, and the local index is kept for next time. The model can't be changed while a rebuild is running.
 
 The details are saved in `saved_settings.json` with the [Embedding model](#embedding-model) setting. The app, the CLI, `pdf-research-rebuild` and exhaustive search all use them. PaperQA names the index after the model, not the server's address, so moving the same model to another address keeps the index.
@@ -351,7 +355,7 @@ The details are saved in `saved_settings.json` with the [Embedding model](#embed
 ## Local picture model
 
 - PaperQA settings: `parsing.enrichment_llm` and `parsing.enrichment_llm_config`.
-- Values: none (default, so OpenAI's `gpt-4o` is used), or a model that reads images on Ollama or another server that speaks the OpenAI API.
+- Values: none (default, so OpenAI's `gpt-4o` is used), or a model that reads images on Ollama or another server that speaks the OpenAI API, for example `ollama pull qwen3-vl:2b-instruct`.
 - Cost and time: no cost, but describing a picture can take minutes without a graphics card, and a library can hold thousands.
 
 This model is only used when [Images and tables](#images-and-tables) is **On with enrichment**, to describe each picture while indexing. Set it up like the embedding model, in the **Local picture model** panel. **Check picture model** asks Ollama whether the model reads images; other servers are sent a small made-up picture.
@@ -367,7 +371,7 @@ Pictures also go to the model that answers questions, so with images and tables 
 A local model can be a little slower than OpenAI or many times slower, depending on the computer and the model, so the app gives no time for one. As a rough guide for a computer without a separate graphics card:
 
 - **A question** takes several minutes with a small model.
-- **A rebuild** takes about a minute for each short paper, and several hours for a large library. Try it first on a few PDFs, in their own [library](#libraries).
+- **A rebuild** takes about a minute for each short paper, and several hours for a large library. Describing pictures adds the most: in one test, 3 short papers with 10 pictures took 42 minutes, about 4 minutes a picture. Try it first on a few PDFs, in their own [library](#libraries).
 
 **Integrated graphics.** Ollama does not use most graphics built into a processor unless you ask it to, and they can be faster than the processor alone. Set the environment variable `OLLAMA_IGPU_ENABLE=1`, then quit and restart Ollama. On Windows, run this once in PowerShell:
 
@@ -383,7 +387,7 @@ The **Sent to OpenAI** line above the question box says what your next question 
 
 With a model server on another computer, the line also gives that server's address, because your text goes there.
 
-Nothing needs an OpenAI key when every model is local. LiteLLM, which PaperQA uses to reach models, still downloads a public list of model prices from GitHub. That request holds none of your text.
+Nothing needs an OpenAI key when every model is local. LiteLLM, which PaperQA uses to reach models, uses the list of model prices that comes with it, so nothing is downloaded, unless you set `LITELLM_LOCAL_MODEL_COST_MAP` to `False` (see [Environment variables](internals.md#environment-variables)). Then it downloads a public price list from GitHub, a request that holds none of your text.
 
 ## Research presets
 
@@ -457,7 +461,7 @@ The estimate makes no paid calls. It counts only the PDFs the rebuild will index
 - **Embeddings**: the app opens the PDFs locally, counts their pages and reads the text of the middle page of each, counting its tokens with the embedding model's own tokenizer, to work out how much text each PDF holds. PaperQA splits that text into passages of `chunk_chars` characters, each repeating the last `overlap` characters of the one before (see [Chunk size](#chunk-size)), and sends them all to the embedding model (`settings.embedding`). The cost is that many tokens at the model's price in LiteLLM's price list, or nothing for a local model.
 - **Citations**: a PDF with no citation in the paper list has its citation read from its first three pages by the answer model, in one call (see [Paper list](#paper-list)). The estimate counts a call for each PDF that has no row in the paper list, or a row without a citation. Without a paper list every PDF's citation is read; with a local model the calls cost nothing.
 - **Images and tables**: with images and tables on with enrichment, `parsing.enrichment_llm` is called once for each picture, with the picture and the text of the pages around it, which a short PDF has fewer of. The pictures are not counted in the PDFs: they are guessed from a typical page, 0.7 per page, as for [the next-question estimate](#the-next-question-estimate) (or one per page with whole-page pictures). The page says that this part is a guess, and it is usually by far the largest part.
-- **Time**: about 30 seconds to start the rebuild process and to save and close the index at the end, plus, for each PDF, the time the app took to open it, about 1 second and 0.03 seconds a page for PaperQA to read it, embed it and save it, the citation call, and one round of picture descriptions with enrichment. The pages are timed at the rate measured in a rebuild, not from the page the app reads, which took it 3 to 6 times as long a page as PaperQA reading whole PDFs. PaperQA indexes `concurrency` PDFs at a time. The times were measured on a rebuild of 30 PDFs (606 pages) on a synced drive, which took 2 minutes and cost 2 cents; the estimate for it, with these times, comes to the same 2 minutes. The time is rougher than the cost: it depends on OpenAI's speed and on how busy the computer is. When a local model does any of the work, no time is given, because these figures don't apply to it.
+- **Time**: about 30 seconds to start the rebuild process and to save and close the index at the end, plus, for each PDF, the time the app took to open it, about 1 second and 0.03 seconds a page for PaperQA to read it, embed it and save it, the citation call, and one round of picture descriptions with enrichment. The pages are timed at the rate measured in a rebuild, not from the page the app reads, which took it 3 to 6 times as long a page as PaperQA reading whole PDFs. PaperQA indexes `concurrency` PDFs at a time. The times were measured on a rebuild of 30 PDFs (606 pages) on a synced drive, which took 2 minutes and cost 2 cents; the estimate for it, with these times, comes to the same 2 minutes. The time is rougher than the cost: it depends on OpenAI's speed and on how busy the computer is. No time is given when a local embedding or picture model does part of the work, or when a local answer model has citations to read, because these figures don't apply to them.
 
 A rebuild uses the copy of LiteLLM's price list that comes with LiteLLM, as the app and its questions do, unless `LITELLM_LOCAL_MODEL_COST_MAP` is set (see [Environment variables](internals.md#environment-variables)). Otherwise LiteLLM fetched the list from the internet once for every PDF, which on some networks took 20 seconds a PDF and made a rebuild about 3 times longer than its estimate.
 

@@ -16,7 +16,7 @@ dependencies = [
     "paper-qa-pypdf[media]==2026.8.12",
     "pdfplumber",
     "python-dotenv==1.2.4",
-    "streamlit==1.68.0",
+    "streamlit==1.69.0",
 ]
 
 [project.optional-dependencies]
